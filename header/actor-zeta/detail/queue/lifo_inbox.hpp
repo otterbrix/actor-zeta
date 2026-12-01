@@ -74,11 +74,6 @@ namespace actor_zeta { namespace detail {
             return stack_.compare_exchange_strong(empty_tag, reader_blocked_tag());
         }
 
-        bool try_unblock() noexcept {
-            auto blocked_tag = reader_blocked_tag();
-            return stack_.compare_exchange_strong(blocked_tag, stack_empty_tag());
-        }
-
         pointer take_head(pointer new_head) noexcept {
             assert(new_head == stack_closed_tag() || new_head == stack_empty_tag());
             pointer last_element = stack_.load();

@@ -138,6 +138,24 @@ namespace {
         carried_on("resume() ran on a parked actor");
     }
 
+    // A zero budget lets the loop skip the mailbox -- and with it the parked check -- and come back
+    // with `resume`, a turn the caller would requeue for good: stopped at the entry, in every build.
+    int zero_budget() {
+        std::pmr::unsynchronized_pool_resource resource;
+        auto actor = spawn<probe_t>(&resource);
+        auto [needs_sched, future] = send(actor.get(), &probe_t::answer);
+        future.detach();
+        if (!needs_sched) {
+            std::printf("HARNESS BROKEN: the first send to a fresh actor must hand out the turn\n");
+            return 2;
+        }
+
+        std::signal(SIGABRT, on_stop);
+        [[maybe_unused]] const auto verdict = actor->resume(0);
+
+        carried_on("resume() ran with a zero budget");
+    }
+
     // close() of a parked actor closes it at once; nobody holds a turn after that.
     int resume_after_close() {
         std::pmr::unsynchronized_pool_resource resource;
@@ -258,6 +276,7 @@ namespace {
         {"second_get_future", second_get_future},
         {"nested_resume", nested_resume},
         {"resume_without_turn", resume_without_turn},
+        {"zero_budget", zero_budget},
         {"resume_after_close", resume_after_close},
         {"double_delete", double_delete},
         {"delete_from_inside", delete_from_inside},

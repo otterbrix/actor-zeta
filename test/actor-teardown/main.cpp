@@ -218,3 +218,102 @@ TEST_CASE("close() of a parked actor frees its loop frame") {
     REQUIRE(res.blocks_.load() == 0);
     REQUIRE(res.bytes_.load() == 0);
 }
+
+namespace {
+
+    // Remembers one allocation -- the n-th -- and whether it went back.
+    struct spy_resource final : std::pmr::memory_resource {
+        std::pmr::memory_resource* upstream_ = std::pmr::new_delete_resource();
+        std::atomic<int> count_{0};
+        int watch_ = 0;
+        std::atomic<void*> watched_{nullptr};
+        std::atomic<bool> watched_freed_{false};
+
+        void* do_allocate(std::size_t bytes, std::size_t align) override {
+            void* p = upstream_->allocate(bytes, align);
+            if (++count_ == watch_) {
+                watched_.store(p);
+            }
+            return p;
+        }
+
+        void do_deallocate(void* p, std::size_t bytes, std::size_t align) override {
+            if (p == watched_.load()) {
+                watched_freed_.store(true);
+            }
+            upstream_->deallocate(p, bytes, align);
+        }
+
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+            return this == &other;
+        }
+    };
+
+    // Stops the closer that closes the mailbox right after it closed it -- the moment every other
+    // closer sees the actor closed -- and records whether the loop frame was gone by then.
+    std::atomic<bool> g_mailbox_closed{false};
+    std::atomic<bool> g_let_go{false};
+    spy_resource* g_spy = nullptr;
+    std::atomic<bool> g_frame_gone_at_close{false};
+
+    class pausing_mailbox_impl : public mailbox::default_mailbox_impl {
+    public:
+        size_t close_impl() {
+            const size_t n = mailbox::default_mailbox_impl::close_impl();
+            if (g_spy != nullptr && !g_mailbox_closed.load()) {
+                g_frame_gone_at_close.store(g_spy->watched_freed_.load());
+                g_mailbox_closed.store(true);
+                while (!g_let_go.load()) {
+                    std::this_thread::yield();
+                }
+            }
+            return n;
+        }
+    };
+    using pausing_mailbox = mailbox::mailbox_t<pausing_mailbox_impl>;
+
+    class paused_closer final : public actor::cooperative_actor<paused_closer, pausing_mailbox> {
+    public:
+        explicit paused_closer(std::pmr::memory_resource* res)
+            : actor::cooperative_actor<paused_closer, pausing_mailbox>(res) {}
+
+        unique_future<void> ping() { co_return; }
+
+        using dispatch_traits = actor_zeta::dispatch_traits<&paused_closer::ping>;
+
+        behavior_t behavior(mailbox::message* msg) {
+            if (msg->command() == msg_id<paused_closer, &paused_closer::ping>) {
+                co_await dispatch(this, &paused_closer::ping, msg);
+            }
+        }
+    };
+
+} // namespace
+
+// Two closers of a parked actor: once the second one's future is ready, the owner may delete the
+// actor (close()'s contract) -- so the first one must be done with the loop frame by then. Closing
+// the mailbox is what makes the second future ready; the frame must be gone before it.
+TEST_CASE("close() of a parked actor frees its loop frame before any other closer sees it closed") {
+    spy_resource res;
+    res.watch_ = 2; // spawn: the actor's block, then its loop frame
+    g_spy = &res;
+    auto actor = spawn<paused_closer>(&res);
+    REQUIRE(res.watched_.load() != nullptr);
+
+    unique_future<void> first;
+    std::thread closer([&] { first = actor->close(); });
+    while (!g_mailbox_closed.load()) {
+        std::this_thread::yield();
+    }
+    auto second = actor->close();
+    const bool second_ready = second.is_ready();
+    const bool frame_gone = g_frame_gone_at_close.load();
+
+    g_let_go.store(true);
+    closer.join();
+    g_spy = nullptr;
+
+    REQUIRE(second_ready);
+    REQUIRE(frame_gone);
+    REQUIRE(first.is_ready());
+}
