@@ -10,7 +10,7 @@ All notable changes to actor-zeta. Format based on [Keep a Changelog](https://ke
   `leave_and_maybe_schedule`. The turn lives in the mailbox, and the actor keeps only a count
   of who is inside it, for `delete` (`detail/actor_protocol.hpp`). See "Changed".
 - Mailbox `push_front`, `size`, `empty`, `peek_impl`, `try_unblock` (it handed out a turn with no
-  message), and the queries `blocked()` / `closed()`; `message::prev`;
+  message; `lifo_inbox::try_unblock` too), and the queries `blocked()` / `closed()`; `message::prev`;
   `linked_list::emplace_back` / `emplace_front`; `scheduler_t::next_worker_`. `job_ptr` is a
   plain value, no longer a list node.
 - `test/contended-resume`: a second `resume()` at once is a contract violation now.
@@ -69,8 +69,8 @@ All notable changes to actor-zeta. Format based on [Keep a Changelog](https://ke
   `operation_canceled`; idempotent. Once its future is ready, destroying the actor is safe
   while the scheduler runs. A parked actor is closed at once, and its loop frame freed.
 - **Contract checks that stop the process** instead of corrupting it: `resume()` without a
-  turn, after `close()` or from inside a behavior; a second `delete`; a `delete` that cannot
-  drain (a bounded wait); in debug builds, two `resume()` calls at once and an actor awaiting
+  turn, with a zero budget, after `close()` or from inside a behavior; a second `delete`; a
+  `delete` that cannot drain (a bounded wait); in debug builds, two `resume()` calls at once and an actor awaiting
   its own `send()`.
 - `docs/LIFECYCLE.md`: the turn, one step and its verdicts, `close()`, when `delete` is safe,
   the contract checks.

@@ -167,9 +167,13 @@ namespace actor_zeta { namespace actor {
         // The verdict is an obligation: `resume` -- the caller re-enqueues the actor, nobody else
         // will; `awaiting` -- the turn is back in the mailbox, the next send() hands it out; `done`
         // -- the actor is closed or being destroyed. Without a turn resume() stops the process; so
-        // does a second resume() at once, in a debug build.
+        // do a zero budget and, in a debug build, a second resume() at once.
         [[nodiscard]] scheduler::resume_info resume(size_t max_throughput) noexcept {
-            assert(max_throughput > 0 && "max_throughput must be greater than 0");
+            // With no budget the loop never reads the mailbox, so a parked actor is not caught, and
+            // the verdict says `resume`: a turn the caller would requeue for good.
+            if (max_throughput == 0) {
+                protocol::violation("resume() with a zero budget: max_throughput must be greater than 0");
+            }
             // `destroying` is read here only: a delete that starts later waits for this call,
             // and leave() turns its verdict into `done`.
             if (!protocol::enter(guard_)) {
@@ -241,19 +245,19 @@ namespace actor_zeta { namespace actor {
 
             // In order behind everything sent so far. Refused, the marker settles itself: closed.
             if (mailbox().push_back(std::move(marker)) == detail::enqueue_result::unblocked_reader) {
-                // It was parked, and this push took the turn: close now, the marker with the rest,
-                // and end the loop -- parked, it holds no behavior and no message. With no loop left
+                // It was parked, and this push took the turn: end the loop -- parked, it holds no
+                // behavior and no message -- then close, the marker with the rest. With no loop left
                 // a later resume() stops at its entry check; nobody else may run the actor meanwhile,
-                // as this call holds the turn.
+                // as this call holds the turn. Closing the mailbox is the last touch: from then on
+                // every other close() is ready, and its caller may delete the actor.
 #ifndef NDEBUG
                 protocol::begin_turn(inside_);
 #endif
-                mailbox().close();
-                loop_.destroy();
-                loop_ = {};
+                end_loop();
 #ifndef NDEBUG
                 protocol::end_turn(inside_);
 #endif
+                mailbox().close();
             }
             return closed;
         }
@@ -336,10 +340,7 @@ namespace actor_zeta { namespace actor {
             // The loop's frame holds the behavior and its message: destroying it unwinds the chain
             // (callers get broken_pipe), then drops the message -- while every member is alive.
             // close() of a parked actor may have ended it already.
-            if (self->loop_) {
-                self->loop_.destroy();
-                self->loop_ = {};
-            }
+            self->end_loop();
 
             auto* resource = self->resource_;
             auto* actor = static_cast<Actor*>(self);
@@ -357,9 +358,7 @@ namespace actor_zeta { namespace actor {
             if (!protocol::is_destroying(guard_)) {
                 publish_destroying_and_drain();
             }
-            if (loop_) {
-                loop_.destroy();
-            }
+            end_loop();
         }
 
     protected:
@@ -399,6 +398,15 @@ namespace actor_zeta { namespace actor {
                     protocol::violation("delete waited too long for a send() or resume() inside the "
                                         "actor -- does an actor delete itself from its own behavior()?");
                 }
+            }
+        }
+
+        // The loop's frame goes back to the resource, once: a null handle means it is gone, which
+        // resume()'s entry check relies on.
+        void end_loop() noexcept {
+            if (loop_) {
+                loop_.destroy();
+                loop_ = {};
             }
         }
 

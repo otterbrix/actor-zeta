@@ -67,9 +67,9 @@ and reports `resume`. A worker yields its thread after a step that handled nothi
 3. **Steps** as above. A behavior and its message are locals of the loop's frame: the message
    lives until its behavior finishes, so `behavior()` may read it after a `co_await`.
 4. **`close()`** returns `unique_future<void>` and queues a marker behind everything sent so far.
-   - A parked actor: the marker's push takes the turn, the owner closes the mailbox itself, frees
-     the loop's frame (parked, it holds no behavior and no message), and the future is ready at
-     once.
+   - A parked actor: the marker's push takes the turn, the owner frees the loop's frame (parked,
+     it holds no behavior and no message), then closes the mailbox itself, and the future is ready
+     at once. Closing is its last touch: a concurrent `close()` is ready only from then on.
    - Otherwise the turn holder reaches the marker in order, closes the mailbox, and the loop
      finishes: verdict `done`. A behavior suspended before the marker finishes first.
    - From then on `send()` is refused: `operation_canceled`. `close()` is idempotent: every
@@ -98,6 +98,7 @@ A step taken out of turn stops the process with `actor-zeta: protocol violation:
 | Violation | Message | Checked in |
 |-----------|---------|------------|
 | `resume()` without a turn (a parked actor) | `resume() on a parked actor: no send() handed out a turn` | Every build |
+| `resume(0)`: a zero budget | `resume() with a zero budget: max_throughput must be greater than 0` | Every build |
 | `resume()` after `close()` | `resume() on a closed actor: after close() nobody holds a turn` | Every build |
 | `resume()` from inside a behavior | `resume() inside resume(): the loop is running this step already` (a debug build reports two calls at once) | Every build |
 | Two `resume()` calls at once (a job enqueued twice) | `two resume() calls on one actor at once` | Debug |
@@ -105,6 +106,11 @@ A step taken out of turn stops the process with `actor-zeta: protocol violation:
 | `delete` from the actor's own behavior, or a participant that never leaves | `delete waited too long ...` (after 5 s in debug, 30 s in release) | Every build |
 | Awaiting your own `send()` | `an actor awaits its own send(): ...` | Debug; release spins on `resume` verdicts |
 | `get_future()` twice on one `promise` | assert | Debug |
+
+The parked check is made by the mailbox, the first place that can see it: the loop's first
+`pop_front()` on a parked mailbox stops the process instead of unparking it, which would hand
+the turn to nobody. A custom `MailBox` must do the same: `pop_front()` while parked is a
+contract violation, never an empty read.
 
 Awaiting your own `send()` never ends: the reply waits in your own mailbox, behind the await.
 Call the method directly instead: `co_await this->method(...)`.

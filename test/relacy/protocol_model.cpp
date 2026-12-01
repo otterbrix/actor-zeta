@@ -43,7 +43,9 @@ namespace {
         park_ignores_cache,        // parks with messages still cached: they are stranded
         leave_before_park,         // leaves the guard, then parks: the owner frees the actor under the CAS
         sender_ignores_destroying, // hands out the turn of a dying actor: it is run after the free
-        close_forgets_parked       // close()'s push takes a parked actor's turn and drops it: never settles
+        close_forgets_parked,      // close()'s push takes a parked actor's turn and drops it: never settles
+        teardown_after_close       // close() of a parked actor ends the loop after closing the mailbox:
+                                   // another closer's future is ready while it still touches the actor
     };
 
     mutant g_mutant = mutant::none;
@@ -188,12 +190,14 @@ namespace {
         protocol::guard_word g;
         protocol::flag_word inside;
         rl::var<message*> cache; // taken messages, oldest first
+        rl::var<bool> loop_alive; // the loop's frame: close() of a parked actor ends it
 
         model_actor() {
             box.head.store(0, rl::memory_order_relaxed);
             g.store(0, rl::memory_order_relaxed);
             inside.store(false, rl::memory_order_relaxed);
             cache($) = nullptr;
+            loop_alive($) = true;
             box.try_block(); // born parked
         }
     };
@@ -370,9 +374,16 @@ namespace {
                     return;
                 }
                 protocol::begin_turn(a->inside);
-                close_mailbox(w, a);
-                protocol::end_turn(a->inside);
-                w.live_turns.fetch_sub(1, rl::memory_order_relaxed); // no turn after close
+                if (g_mutant == mutant::teardown_after_close) {
+                    close_mailbox(w, a);
+                    a->loop_alive($) = false;
+                    protocol::end_turn(a->inside);
+                } else {
+                    a->loop_alive($) = false; // end_loop()
+                    protocol::end_turn(a->inside);
+                    close_mailbox(w, a); // the last touch: other closers' futures settle here
+                }
+                w.live_turns.fetch_sub(1, rl::memory_order_relaxed); // ghost, the world's: no turn after close
                 return;
             case inbox::push_result::success:
                 return; // the turn holder reaches it in order
@@ -570,6 +581,40 @@ namespace {
         }
     };
 
+    // ---- E: two closers of a parked actor; the owner deletes once both close() futures are ready,
+    //         as close()'s contract allows. The closer that took the turn closes the mailbox, which
+    //         settles the other's marker: it must be done with the actor by then. A close() that
+    //         has not pushed yet when the owner deletes is undefined, as a send() after the free. --
+    struct two_closers_then_destroy : rl::test_suite<two_closers_then_destroy, 3> {
+        world w;
+        model_actor* a = nullptr;
+        message marker[2];
+
+        void before() {
+            w.reset();
+            a = new model_actor;
+            marker[0].reset(true);
+            marker[1].reset(true);
+        }
+
+        void thread(unsigned index) {
+            if (index < 2) {
+                owner_close(w, a, &marker[index]);
+                return;
+            }
+            // the owner
+            while (w.close_ready.load(rl::memory_order_acquire) != 2) {
+                spin();
+            }
+            destroy(w, a);
+        }
+
+        void after() {
+            RL_ASSERT(marker[0].state($) == closed_ok);
+            RL_ASSERT(marker[1].state($) == closed_ok);
+        }
+    };
+
     template<class Scenario>
     rl::test_result_e run(rl::scheduler_type_e search, unsigned context_bound) {
         rl::test_params p;
@@ -594,6 +639,7 @@ namespace {
     rl::test_result_e run_close_then_destroy() { return run<close_then_destroy>(rl::sched_bound, 3); }
     rl::test_result_e run_destroy_during_send() { return run<destroy_during_send>(rl::sched_full, 0); }
     rl::test_result_e run_destroy_while_held() { return run<destroy_while_held>(rl::sched_full, 0); }
+    rl::test_result_e run_two_closers_then_destroy() { return run<two_closers_then_destroy>(rl::sched_full, 0); }
 
     struct mutant_case {
         const char* name;
@@ -609,6 +655,8 @@ namespace {
         {"sender_ignores_destroying", mutant::sender_ignores_destroying, run_destroy_during_send,
          rl::test_result_access_to_freed_memory},
         {"close_forgets_parked", mutant::close_forgets_parked, run_close_then_destroy, rl::test_result_livelock},
+        {"teardown_after_close", mutant::teardown_after_close, run_two_closers_then_destroy,
+         rl::test_result_access_to_freed_memory},
     };
 
 } // namespace
@@ -618,7 +666,8 @@ int main(int argc, char** argv) {
         const bool green = run_turn_handover() == rl::test_result_success &&
                            run_close_then_destroy() == rl::test_result_success &&
                            run_destroy_during_send() == rl::test_result_success &&
-                           run_destroy_while_held() == rl::test_result_success;
+                           run_destroy_while_held() == rl::test_result_success &&
+                           run_two_closers_then_destroy() == rl::test_result_success;
         std::printf(green ? "protocol model: every scenario passes\n" : "protocol model: FAILED\n");
         return green ? 0 : 1;
     }

@@ -24,10 +24,14 @@ set_target_properties(${CURRENT_TEST_NAME}
 # One ctest per check; main.cpp traps SIGABRT, so exit 0 means "stopped". No WILL_FAIL,
 # since ctest treats a signal as a crash regardless. await_neighbour is a control: it traps
 # nothing and must finish.
-foreach (AZ_CHECK second_get_future nested_resume resume_without_turn resume_after_close double_delete delete_from_inside
+foreach (AZ_CHECK second_get_future nested_resume resume_without_turn zero_budget resume_after_close double_delete delete_from_inside
                   self_await await_neighbour pop_parked_mailbox)
     add_test(NAME protocol_violation_${AZ_CHECK} COMMAND ${CURRENT_TEST_NAME} ${AZ_CHECK})
 endforeach ()
+# Any abort passes the trap; the parked mailbox must be stopped by its own check, not by an assert
+# deeper down (lifo_inbox's take_head() asserts the same in this debug variant).
+set_tests_properties(protocol_violation_pop_parked_mailbox PROPERTIES
+        PASS_REGULAR_EXPRESSION "protocol violation: resume\\(\\) on a parked actor")
 # delete_from_inside waits out the bounded wait for the actor to drain.
 set_tests_properties(protocol_violation_delete_from_inside PROPERTIES TIMEOUT 120)
 
@@ -49,6 +53,8 @@ set_target_properties(${AZ_RELEASE_CHECKS}
         CXX_STANDARD_REQUIRED YES
         CXX_EXTENSIONS NO
 )
-foreach (AZ_CHECK nested_resume resume_without_turn resume_after_close double_delete pop_parked_mailbox)
+foreach (AZ_CHECK nested_resume resume_without_turn zero_budget resume_after_close double_delete pop_parked_mailbox)
     add_test(NAME protocol_violation_release_${AZ_CHECK} COMMAND ${AZ_RELEASE_CHECKS} ${AZ_CHECK})
 endforeach ()
+set_tests_properties(protocol_violation_release_pop_parked_mailbox PROPERTIES
+        PASS_REGULAR_EXPRESSION "protocol violation: resume\\(\\) on a parked actor")
