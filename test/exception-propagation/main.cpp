@@ -253,13 +253,13 @@ int main() {
 
         check(sent.first, "behavior() throw: a fresh actor owes a turn");
         const auto verdict = rude->resume(4);
-        check(verdict.messages_processed == 1, "behavior() throw: the message was taken");
+        check(verdict.handled == 1, "behavior() throw: the message was taken");
 
         auto again = send(rude.get(), &rude_actor::ping);
         again.second.detach();
         check(again.first, "behavior() throw: the parked actor owes a turn again");
         const auto second = rude->resume(4);
-        check(second.messages_processed == 1, "behavior() throw: the actor survives it");
+        check(second.handled == 1, "behavior() throw: the actor survives it");
     }
 
     // A throw AFTER a real suspension: parked on a pending gate settled by hand, so the

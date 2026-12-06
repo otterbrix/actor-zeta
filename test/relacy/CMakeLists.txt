@@ -45,3 +45,23 @@ add_test(NAME protocol_model COMMAND ${CURRENT_TEST_NAME})
 foreach (AZ_MUTANT park_ignores_cache leave_before_park sender_ignores_destroying close_forgets_parked teardown_after_close)
     add_test(NAME protocol_model_mutant_${AZ_MUTANT} COMMAND ${CURRENT_TEST_NAME} ${AZ_MUTANT})
 endforeach ()
+
+# ---- queue_model: work_sharing's run queue, a requeue without notify_one ----------------------------
+set(QUEUE_TEST_NAME queue_model)
+
+add_executable(${QUEUE_TEST_NAME} queue_model.cpp)
+target_include_directories(${QUEUE_TEST_NAME} SYSTEM PRIVATE ${relacy_SOURCE_DIR})
+target_compile_options(${QUEUE_TEST_NAME} PRIVATE -frtti -fexceptions -U__EXCEPTIONS_DISABLE__)
+
+set_target_properties(${QUEUE_TEST_NAME}
+        PROPERTIES
+        CXX_STANDARD ${CMAKE_CXX_STANDARD}
+        CXX_STANDARD_REQUIRED YES
+        CXX_EXTENSIONS NO
+)
+
+add_test(NAME queue_model COMMAND ${QUEUE_TEST_NAME})
+
+foreach (AZ_MUTANT worker_sleeps_after_requeue outside_enqueue_no_notify)
+    add_test(NAME queue_model_mutant_${AZ_MUTANT} COMMAND ${QUEUE_TEST_NAME} ${AZ_MUTANT})
+endforeach ()
