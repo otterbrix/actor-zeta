@@ -162,24 +162,18 @@ namespace actor_zeta::detail {
             }
         }
 
-        // CAS finalizing off; false means future_released raced in and we deallocated ourselves.
+        // Clears finalizing; false means future_released raced in and we deallocated ourselves.
+        // One RMW decides who frees: a release_future() before it saw finalizing and left the state
+        // to us, one after it sees finalizing clear and frees it itself. A check plus a separate
+        // clear let release_future() land in between, and both sides left (leak).
+        // `true` is load-bearing: false means "state gone" and final_awaiter destroys the frame.
         [[nodiscard]] bool try_complete_finalize() noexcept {
-            std::uint8_t current  = flags_.load(std::memory_order_acquire);
-            std::uint8_t expected = static_cast<std::uint8_t>(current & ~state_flags::future_released);
-            std::uint8_t desired  = static_cast<std::uint8_t>(expected & ~state_flags::promise_finalizing);
-
-            if (flags_.compare_exchange_strong(expected, desired,
-                                               std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
-                return true;
-            }
-            if (expected & state_flags::future_released) {
+            const auto old = flags_.fetch_and(static_cast<std::uint8_t>(~state_flags::promise_finalizing),
+                                              std::memory_order_acq_rel);
+            if (old & state_flags::future_released) {
                 deallocate();
                 return false;
             }
-            // CAS failed for another reason: the consumer is alive and waiting. `true` is load-bearing --
-            // false reads as "state gone" and final_awaiter would destroy the frame and drop the continuation.
-            flags_.fetch_and(static_cast<std::uint8_t>(~state_flags::promise_finalizing), std::memory_order_release);
             return true;
         }
 
