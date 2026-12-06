@@ -89,6 +89,13 @@ All notable changes to actor-zeta. Format based on [Keep a Changelog](https://ke
   pass a caught exception on instead of flattening it to a code.
 
 ### Changed
+- **`resume_info::messages_processed` is now `resume_info::handled`**: messages taken plus chains
+  continued after a settled `co_await`. A step that only moved a chain on is no longer an idle
+  poll, so the worker does not `yield()` after it. Migration: rename the field; code that tested
+  it against zero as "no messages" now also sees continuation work.
+- **`work_sharing::resume_job_later` does not `notify_one`**: the worker that requeues a job goes
+  straight back to `dequeue()`, so a sleeper woken for that job only raced it (an idle poll
+  bounced across threads). An outside `enqueue()` still wakes. The job never leaves its scheduler.
 - **The actor is a generator.** Its loop is a coroutine whose frame comes from the actor's
   resource (`spawn()` takes two blocks: the actor and the frame), and `resume()` pulls one
   step. The turn -- the right to call `resume()` -- lives in the mailbox: a blocked mailbox

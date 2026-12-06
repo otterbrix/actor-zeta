@@ -96,9 +96,15 @@ namespace actor_zeta { namespace scheduler {
             enqueue(self->parent(), job_ptr(resumable, &scheduler::detail::resume_impl<Resumable>));
         }
 
+        // No notify: the worker that requeues goes straight back to dequeue(), so the queue gains
+        // one job and one awake consumer at once. A sleeper woken for this job would only race
+        // that worker for it -- the condvar ping-pong of an idle poll. An outside enqueue()
+        // still wakes.
         template<class Worker>
         void resume_job_later(Worker* self, job_ptr job) {
-            enqueue(self->parent(), job);
+            auto& data = cast(self->parent());
+            std::unique_lock<std::mutex> guard(data.lock);
+            data.push_back(job);
         }
 
         template<class Worker>

@@ -39,7 +39,7 @@ Schedule").
 The actor's loop is a coroutine, a generator: `resume()` resumes it once and reads what it yields.
 
 1. A behavior suspended on a `co_await` is checked first: if its result is ready (a flag), the
-   loop continues the chain.
+   loop continues the chain, and that counts as work done in this step.
 2. Still suspended: the loop yields `busy` and the actor keeps its turn.
 3. Otherwise the loop takes up to `max_throughput` messages, running `behavior()` for each.
 4. The loop yields; `resume()` parks the actor only now, with the frame suspended.
@@ -57,7 +57,15 @@ a `send()` on another thread may take the turn and start the next `resume()` at 
 touch the frame after the park.
 
 A behavior suspended on a `co_await` keeps its actor in the run queue: every step polls one flag
-and reports `resume`. A worker yields its thread after a step that handled nothing.
+and reports `resume`. A step reports `resume_info::handled`: the messages it took plus the chains
+it continued after a settled `co_await`. A worker yields its thread after a step that handled
+nothing (`handled == 0`), an empty poll; it requeues the job on its own scheduler without waking
+another worker, since it goes straight back to the queue itself.
+
+The price of polling is latency, not a lost result: a poll that comes just before the result
+puts the job at the back of the queue, so the actor sees the result one pass of the queue later.
+Under load (many actors awaiting peers on one scheduler) this shows as a tail of about one extra
+queue pass in the reply latency.
 
 ## From Spawn to Delete
 

@@ -149,8 +149,8 @@ int main() {
 
         if (needs_sched) {
             auto verdict = producer->resume(1); // the actor runs on this thread only
-            std::cout << "  resume() verdict handled, messages="
-                      << verdict.messages_processed << "\n";
+            std::cout << "  resume() verdict, handled="
+                      << verdict.handled << "\n";
         }
 
         poller.join();
@@ -183,7 +183,7 @@ int main() {
         // Discharge the recorded obligation. Completion is flag-only: the consumer is NOT resumed.
         if (consumer->producer_needs_sched()) {
             auto verdict = producer->resume(2);
-            std::cout << "  producer driven, messages=" << verdict.messages_processed << "\n";
+            std::cout << "  producer driven, handled=" << verdict.handled << "\n";
         }
 
         std::cout << "  gate after producer ran: " << awaited_is_ready(future) << "\n";

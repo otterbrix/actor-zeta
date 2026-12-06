@@ -71,11 +71,12 @@ namespace actor_zeta { namespace scheduler {
                 policy_.after_resume(this, job);
                 switch (res) {
                     case resume_result::resume: {
-                        // A `resume` that handled nothing is a spin on something the
-                        // mailbox cannot deliver; re-enqueueing has no yield of its own,
-                        // so without this one job can peg a core. Throughput exhaustion
-                        // reports messages_processed > 0 and pays nothing here.
-                        if (res.messages_processed == 0) {
+                        // A `resume` that handled nothing -- no message taken, no chain
+                        // continued -- is a spin on something the mailbox cannot deliver;
+                        // re-enqueueing has no yield of its own, so without this one job can
+                        // peg a core. Throughput exhaustion, or a chain moved on after a
+                        // settled co_await, reports handled > 0 and pays nothing here.
+                        if (res.handled == 0) {
                             std::this_thread::yield();
                         }
                         policy_.resume_job_later(this, job);

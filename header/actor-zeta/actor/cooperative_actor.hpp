@@ -271,6 +271,9 @@ namespace actor_zeta { namespace actor {
         // (internal compiler error in instantiate_type) on assigning a co_yield directly.
         loop run() {
             size_t budget = co_yield step{};
+            // Chains the loop continued in this step: a step that moved one on is not an idle
+            // poll, so it counts in `handled` next to the messages taken.
+            size_t moved = 0;
             for (;;) {
                 size_t handled = 0;
                 while (handled < budget) {
@@ -283,7 +286,7 @@ namespace actor_zeta { namespace actor {
                         // is cancelled -- and the marker's future settles as msg goes, still inside
                         // resume().
                         mailbox().close();
-                        co_return step{handled, false};
+                        co_return step{handled + moved, false};
                     }
                     ++handled;
                     behavior_t behavior = self()->behavior(msg.get());
@@ -292,6 +295,7 @@ namespace actor_zeta { namespace actor {
                     while (behavior.is_busy()) {
                         if (auto cont = behavior.take_awaited_continuation()) {
                             cont.resume();
+                            ++moved;
                         }
                         if (!behavior.is_busy()) {
                             break;
@@ -305,13 +309,15 @@ namespace actor_zeta { namespace actor {
                                                 "directly (co_await this->method(...)) instead");
                         }
 #endif
-                        const size_t granted = co_yield step{handled, true}; // keep the turn
+                        const size_t granted = co_yield step{handled + moved, true}; // keep the turn
                         budget = granted;
                         handled = 0;
+                        moved = 0;
                     }
                 }
-                const size_t granted = co_yield step{handled, false}; // resume() parks, or keeps the turn
+                const size_t granted = co_yield step{handled + moved, false}; // resume() parks, or keeps the turn
                 budget = granted;
+                moved = 0;
             }
         }
 

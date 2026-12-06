@@ -82,18 +82,18 @@ int main() {
         std::printf("HARNESS BROKEN: the runner never tried to park\n");
         return 2;
     }
-    if (step.result != scheduler::resume_result::resume || step.messages_processed != 1) {
+    if (step.result != scheduler::resume_result::resume || step.handled != 1) {
         std::printf("one resume() ran more than one step: verdict %d, %zu messages (want resume, 1)\n",
-                    static_cast<int>(step.result), step.messages_processed);
+                    static_cast<int>(step.result), step.handled);
         return 1;
     }
 
     const auto next = actor->resume(8);
-    if (next.result != scheduler::resume_result::awaiting || next.messages_processed != 1 ||
+    if (next.result != scheduler::resume_result::awaiting || next.handled != 1 ||
         actor->processed != 2) {
         std::printf("the next resume() did not take the late message: verdict %d, %zu messages, "
                     "%d processed\n",
-                    static_cast<int>(next.result), next.messages_processed, actor->processed);
+                    static_cast<int>(next.result), next.handled, actor->processed);
         return 1;
     }
 
