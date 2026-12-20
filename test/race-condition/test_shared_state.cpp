@@ -396,6 +396,119 @@ TEST_CASE("shared_state: concurrent release_promise and release_future") {
     REQUIRE(promise_won <= NUM_ITERATIONS);
 }
 
+namespace {
+    // Counts deallocations; the producer/consumer attribution rides tls_release_role.
+    struct finalize_tracking_resource final : std::pmr::memory_resource {
+        std::atomic<long> live{0};
+        std::atomic<long> freed_by_promise{0};
+        std::atomic<long> freed_by_future{0};
+
+        void* do_allocate(std::size_t bytes, std::size_t align) override {
+            live.fetch_add(1, std::memory_order_relaxed);
+            return std::pmr::get_default_resource()->allocate(bytes, align);
+        }
+        void do_deallocate(void* p, std::size_t bytes, std::size_t align) override {
+            live.fetch_sub(1, std::memory_order_relaxed);
+            (tls_release_role == role_promise ? freed_by_promise : freed_by_future)
+                .fetch_add(1, std::memory_order_relaxed);
+            std::pmr::get_default_resource()->deallocate(p, bytes, align);
+        }
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+            return this == &other;
+        }
+    };
+
+    // promise<T>::settle(), the producer's exit: finalizing, release, then clear finalizing.
+    // Returns true when this side deallocated.
+    template<typename T>
+    bool settle_like_promise(shared_state<T>* state) {
+        state->flags_.fetch_or(state_flags::promise_finalizing, std::memory_order_release);
+        if (state->release_promise()) {
+            return true;
+        }
+        return !state->try_complete_finalize();
+    }
+} // namespace
+
+TEST_CASE("shared_state: try_complete_finalize decides on the flags it clears") {
+    finalize_tracking_resource resource;
+    tls_release_role = role_promise;
+
+    SECTION("future already released: the finalizer deallocates and answers false") {
+        auto* state = allocate_shared_state<int>(&resource);
+        state->set_value(1);
+        state->flags_.fetch_or(state_flags::promise_finalizing | state_flags::promise_released |
+                                   state_flags::consumed | state_flags::future_released,
+                               std::memory_order_acq_rel);
+        REQUIRE_FALSE(state->try_complete_finalize());
+        REQUIRE(resource.live.load() == 0);
+        REQUIRE(resource.freed_by_promise.load() == 1);
+    }
+
+    SECTION("consumer still holds the future, value taken: finalizing clears, the consumer frees") {
+        auto* state = allocate_shared_state<int>(&resource);
+        state->set_value(2);
+        state->flags_.fetch_or(state_flags::promise_finalizing, std::memory_order_release);
+        REQUIRE_FALSE(state->release_promise());
+        REQUIRE(state->take_value() == 2);   // sets consumed -- the bit the old CAS lost to
+        REQUIRE(state->try_complete_finalize());
+        REQUIRE((state->flags_.load() & state_flags::promise_finalizing) == 0);
+        REQUIRE(resource.live.load() == 1);
+
+        tls_release_role = role_future;
+        state->release_future();
+        REQUIRE(resource.live.load() == 0);
+        REQUIRE(resource.freed_by_future.load() == 1);
+    }
+}
+
+// The consumer takes the value and drops its future WHILE the producer is finalizing: the
+// window where the old check-then-clear finalize let both sides leave without deallocating.
+// The window is a few instructions, so this does not reliably fail on the old code; it
+// guards the invariant (each state freed exactly once, by the side that says it did) under
+// ASan/TSan, on the real settle path, with no seam in the header.
+TEST_CASE("shared_state: settle racing take_value and release_future frees each state once") {
+    constexpr long NUM_ITERATIONS = 200000;
+    finalize_tracking_resource resource;
+
+    std::atomic<shared_state<int>*> slot{nullptr};
+    std::atomic<long> published{0};
+    std::atomic<long> consumed{0};
+    long promise_said_freed = 0;
+
+    std::thread consumer([&] {
+        tls_release_role = role_future;
+        for (long i = 1; i <= NUM_ITERATIONS; ++i) {
+            while (published.load(std::memory_order_acquire) < i) {
+            }
+            auto* state = slot.load(std::memory_order_acquire);
+            while (!state->is_ready()) {   // take_ready()'s precondition
+            }
+            (void)state->take_value();
+            state->release_future();       // ~unique_future
+            consumed.store(i, std::memory_order_release);
+        }
+    });
+
+    tls_release_role = role_promise;
+    for (long i = 1; i <= NUM_ITERATIONS; ++i) {
+        auto* state = allocate_shared_state<int>(&resource);
+        state->set_value(static_cast<int>(i));
+        slot.store(state, std::memory_order_release);
+        published.store(i, std::memory_order_release);
+        if (settle_like_promise(state)) {
+            ++promise_said_freed;
+        }
+        while (consumed.load(std::memory_order_acquire) < i) {
+        }
+    }
+    consumer.join();
+
+    REQUIRE(resource.live.load() == 0);
+    REQUIRE(resource.freed_by_promise.load() + resource.freed_by_future.load() == NUM_ITERATIONS);
+    REQUIRE(resource.freed_by_promise.load() == promise_said_freed);
+}
+
 TEST_CASE("shared_state: memory ordering - value visible after has_result") {
     constexpr int NUM_ITERATIONS = 10000;
 

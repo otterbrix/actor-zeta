@@ -82,6 +82,7 @@ compile_commands.json
 *.vim
 *.tracy
 .cache
+.local_data/
 
 # Sanitizer / variant build trees
 build-*/
