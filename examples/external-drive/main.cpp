@@ -149,13 +149,19 @@ int main() {
 
         if (needs_sched) {
             auto verdict = producer->resume(1); // the actor runs on this thread only
-            std::cout << "  resume() verdict handled, messages="
-                      << verdict.messages_processed << "\n";
+            std::cout << "  resume() verdict, handled="
+                      << verdict.handled << "\n";
         }
 
         poller.join();
-        std::cout << "  result = " << std::move(future).take_ready()
-                  << " (observed by poller: " << seen.load() << ")\n\n";
+        // take_ready() aborts on a valueless future in every build: gate on failed().
+        if (future.is_ready() && !future.failed()) {
+            std::cout << "  result = " << std::move(future).take_ready()
+                      << " (observed by poller: " << seen.load() << ")\n\n";
+        } else {
+            std::cout << "  no value to take (ready=" << future.is_ready()
+                      << ", failed=" << future.failed() << ")\n\n";
+        }
     }
 
     std::cout << "ROUTE 2 - manually draining a coroutine-backed future\n";
@@ -177,7 +183,7 @@ int main() {
         // Discharge the recorded obligation. Completion is flag-only: the consumer is NOT resumed.
         if (consumer->producer_needs_sched()) {
             auto verdict = producer->resume(2);
-            std::cout << "  producer driven, messages=" << verdict.messages_processed << "\n";
+            std::cout << "  producer driven, handled=" << verdict.handled << "\n";
         }
 
         std::cout << "  gate after producer ran: " << awaited_is_ready(future) << "\n";
