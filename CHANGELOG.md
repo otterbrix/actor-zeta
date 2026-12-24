@@ -143,15 +143,15 @@ All notable changes to actor-zeta. Format based on [Keep a Changelog](https://ke
 - **`pop_front()` on a parked mailbox unparked it**, silently in release, handing the turn to nobody;
   it now stops the process (the same "resume() on a parked actor" check, made by the mailbox).
 - **An actor destroyed mid-await leaked its chain**, and its caller's future never settled:
-  dropping a future did not destroy a suspended producer's frame. Now the chain unwinds, the
-  caller gets `broken_pipe`, nothing leaks, and a suspended method's locals unwind before
-  `~Actor`, not after. `delete` through a `cooperative_actor*` (`unique_actor`) skipped
+  dropping a future did not destroy a suspended producer's frame. #190 released the frame; now
+  the caller also gets `broken_pipe` instead of `state_not_recoverable`, and a suspended method's
+  locals unwind before `~Actor`, not after. `delete` through a `cooperative_actor*` (`unique_actor`) skipped
   `~Actor`; now it runs it and frees `sizeof(Actor)`.
 - **`behavior()` read a freed message after a `co_await`**: the message was released at the
   behavior's first suspension.
 - **A `promise` nobody took a future from leaked its state.**
 - **`try_complete_finalize()` could leak the state** when the consumer released its future
-  between the failed CAS and the fallback.
+  while the producer was finalizing (#191): one `fetch_and` now decides who frees it.
 - **The scheduler allocated a job node per `enqueue`** from the global heap.
 - **Every public header compiles on its own.** The concept `detail/behavior_t.hpp`
   borrowed from `detail/future.hpp` now lives in `detail/type_traits.hpp`;
