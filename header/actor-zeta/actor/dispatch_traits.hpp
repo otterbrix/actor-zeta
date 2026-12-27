@@ -125,14 +125,18 @@ namespace actor_zeta {
     } // namespace detail
 
     namespace detail {
-        template<auto Target, auto Candidate>
-        constexpr bool same_method_ptr() noexcept {
-            if constexpr (std::is_same_v<decltype(Target), decltype(Candidate)>) {
-                return Target == Candidate;
-            } else {
-                return false;
-            }
-        }
+        template<auto SearchPtr, auto CurrentPtr>
+        struct is_same_ptr {
+            static constexpr bool value = false;
+        };
+
+        template<auto Ptr>
+        struct is_same_ptr<Ptr, Ptr> {
+            static constexpr bool value = true;
+        };
+
+        template<auto SearchPtr, auto CurrentPtr>
+        inline constexpr bool is_same_ptr_v = is_same_ptr<SearchPtr, CurrentPtr>::value;
 
         template<auto... MethodPtrs>
         struct has_duplicate_methods_impl : std::false_type {};
@@ -140,7 +144,7 @@ namespace actor_zeta {
         template<auto First, auto... Rest>
         struct has_duplicate_methods_impl<First, Rest...> {
             static constexpr bool value =
-                (same_method_ptr<First, Rest>() || ...) ||
+                (is_same_ptr_v<First, Rest> || ...) ||
                 has_duplicate_methods_impl<Rest...>::value;
         };
 
@@ -251,19 +255,6 @@ namespace actor_zeta {
 
         template<typename Actor, typename ResultType>
         using send_result_t = typename send_result_type<Actor, ResultType>::type;
-
-        template<auto SearchPtr, auto CurrentPtr>
-        struct is_same_ptr {
-            static constexpr bool value = false;
-        };
-
-        template<auto Ptr>
-        struct is_same_ptr<Ptr, Ptr> {
-            static constexpr bool value = true;
-        };
-
-        template<auto SearchPtr, auto CurrentPtr>
-        inline constexpr bool is_same_ptr_v = is_same_ptr<SearchPtr, CurrentPtr>::value;
 
         template<auto SearchPtr, auto... MethodPtrs>
         static constexpr uint64_t find_method_index() {
