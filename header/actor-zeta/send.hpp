@@ -48,9 +48,12 @@ namespace actor_zeta {
             auto [msg, future] = detail::make_message<value_type>(
                 actor->resource(), cmd, std::forward<Args>(args)...);
 #ifndef NDEBUG
-            // The actor that answers (see shared_state::target_); a base pointer is cast down to it.
+            // The actor that answers (see shared_state::target_); always store the most-derived
+            // pointer so it matches static_cast<const void*>(self()) even with multiple inheritance.
             if constexpr (std::is_base_of_v<ActorPtr, Actor>) {
                 future.internal_state()->target_ = static_cast<const Actor*>(actor);
+            } else if constexpr (std::is_base_of_v<Actor, ActorPtr>) {
+                future.internal_state()->target_ = static_cast<const ActorPtr*>(actor);
             }
 #endif
 

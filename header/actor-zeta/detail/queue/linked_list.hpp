@@ -127,7 +127,7 @@ namespace actor_zeta { namespace detail {
         }
 
         pointer back() noexcept {
-            CAF_ASSERT(head_.next != &tail_);
+            assert(head_.next != &tail_);
             return promote(tail_.next);
         }
 

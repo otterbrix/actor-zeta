@@ -54,6 +54,13 @@ namespace actor_zeta { namespace detail {
         return getSize<align_up(N, alignof(Head)) + sizeof(Head), Args...>();
     }
 
+    template<class... Args>
+    constexpr std::size_t getMaxAlign() noexcept {
+        std::size_t max_align = alignof(std::max_align_t);
+        ((max_align = alignof(Args) > max_align ? alignof(Args) : max_align), ...);
+        return max_align;
+    }
+
     template<typename T>
     void destroy(void* object) noexcept {
         static_cast<T*>(object)->~T();
@@ -71,6 +78,8 @@ namespace actor_zeta { namespace detail {
 
         std::size_t capacity_ = 0;
         std::size_t volume_ = 0;
+        std::size_t alloc_size_ = 0;
+        std::size_t alloc_align_ = alignof(std::max_align_t);
 
         void* allocation_ = nullptr;
         char* data_ = nullptr;
@@ -86,13 +95,13 @@ namespace actor_zeta { namespace detail {
             }
 
             if (allocation_) {
-                std::size_t aligned_capacity = align_up(capacity_, alignof(objects_t));
-                std::size_t allocated_size = aligned_capacity + objects_idx_ * sizeof(objects_t);
-                memory_resource_->deallocate(allocation_, allocated_size);
+                memory_resource_->deallocate(allocation_, alloc_size_, alloc_align_);
             }
 
             volume_ = 0;
             objects_idx_ = 0;
+            alloc_size_ = 0;
+            alloc_align_ = alignof(std::max_align_t);
             allocation_ = nullptr;
             data_ = nullptr;
             objects_ = nullptr;
@@ -157,19 +166,31 @@ namespace actor_zeta { namespace detail {
                 return;
             }
 
-            constexpr std::size_t sz = getSize<0, Args...>();
+            constexpr std::size_t sz = getSize<0, actor_zeta::type_traits::decay_t<Args>...>();
+            constexpr std::size_t max_align = getMaxAlign<objects_t, actor_zeta::type_traits::decay_t<Args>...>();
             constexpr std::size_t aligned_capacity = align_up(sz, alignof(objects_t));
             constexpr std::size_t total_size = aligned_capacity + sizeof...(Args) * sizeof(objects_t);
 
             capacity_ = sz;
-            allocation_ = memory_resource_->allocate(total_size);
+            alloc_size_ = total_size;
+            alloc_align_ = max_align;
+            allocation_ = memory_resource_->allocate(total_size, max_align);
             assert(allocation_);
             data_ = static_cast<char*>(allocation_);
             assert(data_);
             objects_ = static_cast<objects_t*>(static_cast<void*>(data_ + aligned_capacity));
             assert(objects_);
 
+#ifdef __cpp_exceptions
+            try {
+                (push_back_no_realloc(std::forward<Args>(args)), ...);
+            } catch (...) {
+                clear();
+                throw;
+            }
+#else
             (push_back_no_realloc(std::forward<Args>(args)), ...);
+#endif
 
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::templated_ctor_++;
@@ -195,6 +216,8 @@ namespace actor_zeta { namespace detail {
             : memory_resource_(other.memory_resource_)
             , capacity_(other.capacity_)
             , volume_(other.volume_)
+            , alloc_size_(other.alloc_size_)
+            , alloc_align_(other.alloc_align_)
             , allocation_(other.allocation_)
             , data_(other.data_)
             , objects_(other.objects_)
@@ -202,6 +225,8 @@ namespace actor_zeta { namespace detail {
             other.memory_resource_ = nullptr;
             other.capacity_ = 0;
             other.volume_ = 0;
+            other.alloc_size_ = 0;
+            other.alloc_align_ = alignof(std::max_align_t);
             other.allocation_ = nullptr;
             other.data_ = nullptr;
             other.objects_ = nullptr;
@@ -224,6 +249,8 @@ namespace actor_zeta { namespace detail {
 
             capacity_ = other.capacity_;
             volume_ = other.volume_;
+            alloc_size_ = other.alloc_size_;
+            alloc_align_ = other.alloc_align_;
             allocation_ = other.allocation_;
             data_ = other.data_;
             objects_ = other.objects_;
@@ -232,6 +259,8 @@ namespace actor_zeta { namespace detail {
             other.memory_resource_ = nullptr;
             other.capacity_ = 0;
             other.volume_ = 0;
+            other.alloc_size_ = 0;
+            other.alloc_align_ = alignof(std::max_align_t);
             other.allocation_ = nullptr;
             other.data_ = nullptr;
             other.objects_ = nullptr;
@@ -261,6 +290,8 @@ namespace actor_zeta { namespace detail {
             memory_resource_ = other.memory_resource_;
             capacity_ = other.capacity_;
             volume_ = other.volume_;
+            alloc_size_ = other.alloc_size_;
+            alloc_align_ = other.alloc_align_;
             allocation_ = other.allocation_;
             data_ = other.data_;
             objects_ = other.objects_;
@@ -269,6 +300,8 @@ namespace actor_zeta { namespace detail {
             other.memory_resource_ = nullptr;
             other.capacity_ = 0;
             other.volume_ = 0;
+            other.alloc_size_ = 0;
+            other.alloc_align_ = alignof(std::max_align_t);
             other.allocation_ = nullptr;
             other.data_ = nullptr;
             other.objects_ = nullptr;

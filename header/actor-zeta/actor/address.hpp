@@ -47,7 +47,7 @@ namespace actor_zeta::actor {
         template<typename Target>
             requires has_resource_method<Target> && has_enqueue_impl<Target>
         explicit address_t(Target* ptr)
-            : resource_(ptr->resource())
+            : resource_(static_cast<Target*>(safe_cast_ptr(ptr))->resource())
             , ptr_(safe_cast_ptr(ptr))
             , enqueue_fn_(+[](void* p, mailbox::message* msg_raw) {
                   return static_cast<Target*>(p)->enqueue_impl(

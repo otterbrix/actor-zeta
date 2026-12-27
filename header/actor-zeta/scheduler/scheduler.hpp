@@ -50,6 +50,7 @@ namespace actor_zeta { namespace scheduler {
         }
 
         worker_type* worker_by_id(size_t x) {
+            assert(workers_ && x < num_workers_ && "scheduler_t::worker_by_id: out of range or not started");
             return workers_[x];
         }
 
@@ -58,6 +59,11 @@ namespace actor_zeta { namespace scheduler {
         }
 
         void start() {
+            assert(!started_ && "scheduler_t::start() called twice");
+            if (started_ || num_workers_ == 0) {
+                return;
+            }
+            started_ = true;
             typename worker_type::policy_data init{this};
             workers_ = static_cast<worker_type**>(
                 resource_->allocate(num_workers_ * sizeof(worker_type*), alignof(worker_type*)));
@@ -71,6 +77,10 @@ namespace actor_zeta { namespace scheduler {
         }
 
         void stop() {
+            if (!started_ || stopped_) {
+                return;
+            }
+            stopped_ = true;
             // One shutdown job per worker, one at a time: whichever worker takes it finishes what
             // it was running and leaves its loop.
             struct shutdown_helper {
@@ -117,6 +127,8 @@ namespace actor_zeta { namespace scheduler {
         std::pmr::memory_resource* resource_;
         size_t max_throughput_;
         size_t num_workers_;
+        bool started_ = false;
+        bool stopped_ = false;
         worker_type** workers_ = nullptr; // num_workers_ of them, from resource_, made by start()
         policy_data data_;
         Policy policy_;

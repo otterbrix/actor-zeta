@@ -450,7 +450,9 @@ namespace actor_zeta {
                 this->state_->set_value(value);
             }
 
-            void return_value(std::error_code ec) noexcept {
+            void return_value(std::error_code ec) noexcept
+                requires(!std::same_as<std::decay_t<T>, std::error_code>)
+            {
                 this->state_->set_error(ec);
             }
         };

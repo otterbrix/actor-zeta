@@ -158,7 +158,17 @@ namespace actor_zeta { namespace mailbox {
         hdr->total = total;
 
         void* msg_place = base + front;
-        message* msg = new (msg_place) message(std::forward<Args>(args)...);
+        message* msg = nullptr;
+#ifdef __cpp_exceptions
+        try {
+            msg = new (msg_place) message(std::forward<Args>(args)...);
+        } catch (...) {
+            resource->deallocate(raw, total, detail::kAllocAlign);
+            throw;
+        }
+#else
+        msg = new (msg_place) message(std::forward<Args>(args)...);
+#endif
 
         return message_ptr(msg, message_deleter{});
     }

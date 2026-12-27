@@ -22,7 +22,7 @@ namespace actor_zeta::detail {
 
     // Allocate coroutine frame with header, returns pointer after header
     // Requires: res != nullptr (coroutines must be actor member functions)
-    inline void* allocate_coro_frame(std::pmr::memory_resource* res, std::size_t frame_size) noexcept {
+    inline void* allocate_coro_frame(std::pmr::memory_resource* res, std::size_t frame_size) {
         assert(res != nullptr && "allocate_coro_frame: resource must not be null");
         if (!res) {  // Runtime check for GCC's -Wnull-dereference
             std::abort();

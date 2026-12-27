@@ -51,6 +51,7 @@ namespace actor_zeta { namespace detail {
         }
 
         template<class... Args>
+            requires(!declared_deleter<T>::present)
         enqueue_result emplace_front(Args&&... args) {
             return push_front(new value_type(std::forward<Args>(args)...));
         }

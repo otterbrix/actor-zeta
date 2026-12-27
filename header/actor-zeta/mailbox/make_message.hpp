@@ -97,8 +97,20 @@ namespace actor_zeta::detail {
         assert(resource);
 
         auto* state = allocate_shared_state<R>(resource);
-        auto msg = mailbox::pmr_make_message(resource, resource,
-                                             to_message_id(std::forward<Name>(name)));
+        mailbox::message_ptr msg;
+#ifdef __cpp_exceptions
+        try {
+            msg = mailbox::pmr_make_message(resource, resource,
+                                            to_message_id(std::forward<Name>(name)));
+        } catch (...) {
+            state->~shared_state<R>();
+            resource->deallocate(state, sizeof(shared_state<R>), alignof(shared_state<R>));
+            throw;
+        }
+#else
+        msg = mailbox::pmr_make_message(resource, resource,
+                                        to_message_id(std::forward<Name>(name)));
+#endif
         msg->template init_future_slot<R>(state);
         auto future = unique_future<R>(state);
 
@@ -116,9 +128,22 @@ namespace actor_zeta::detail {
         assert(resource);
 
         auto* state = allocate_shared_state<R>(resource);
-        auto msg = mailbox::pmr_make_message(resource, resource,
-                                             to_message_id(std::forward<Name>(name)),
-                                             rtt(resource, std::forward<Args>(args)...));
+        mailbox::message_ptr msg;
+#ifdef __cpp_exceptions
+        try {
+            msg = mailbox::pmr_make_message(resource, resource,
+                                            to_message_id(std::forward<Name>(name)),
+                                            rtt(resource, std::forward<Args>(args)...));
+        } catch (...) {
+            state->~shared_state<R>();
+            resource->deallocate(state, sizeof(shared_state<R>), alignof(shared_state<R>));
+            throw;
+        }
+#else
+        msg = mailbox::pmr_make_message(resource, resource,
+                                        to_message_id(std::forward<Name>(name)),
+                                        rtt(resource, std::forward<Args>(args)...));
+#endif
         msg->template init_future_slot<R>(state);
         auto future = unique_future<R>(state);
 

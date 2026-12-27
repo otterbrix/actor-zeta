@@ -239,7 +239,18 @@ namespace actor_zeta { namespace actor {
         // for this actor exists or can appear: delete is safe while the scheduler runs.
         unique_future<void> close() {
             auto* state = detail::allocate_shared_state<void>(resource());
-            auto marker = mailbox::pmr_make_message(resource(), resource(), close_command);
+            mailbox::message_ptr marker;
+#ifdef __cpp_exceptions
+            try {
+                marker = mailbox::pmr_make_message(resource(), resource(), close_command);
+            } catch (...) {
+                state->~shared_state<void>();
+                resource()->deallocate(state, sizeof(detail::shared_state<void>), alignof(detail::shared_state<void>));
+                throw;
+            }
+#else
+            marker = mailbox::pmr_make_message(resource(), resource(), close_command);
+#endif
             marker->init_close_slot(state);
             unique_future<void> closed(state);
 

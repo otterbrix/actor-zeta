@@ -157,6 +157,7 @@ namespace actor_zeta {
 
             template<typename U>
             void propagate_awaited_state(unique_future<U>& future) noexcept {
+                assert(future.internal_state() != nullptr && "co_await on a moved-from or empty unique_future");
                 if (future.internal_state()->has_result()) {
                     clear_awaited_chain();
                     return;

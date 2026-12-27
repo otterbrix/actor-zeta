@@ -67,6 +67,7 @@ namespace actor_zeta { namespace mailbox {
 
     message::message(std::pmr::memory_resource* resource)
         : singly_linked(nullptr)
+        , command_(0)
         , body_(resource)
         , result_slot_(nullptr)
         , cleanup_fn_(nullptr)
