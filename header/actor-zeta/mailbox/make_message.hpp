@@ -83,7 +83,7 @@ namespace actor_zeta::detail {
 
     template<typename R = void, typename Name, typename... Args>
         requires(valid_message_name<Name> && (sizeof...(Args) == 0 || all_valid_rtt_types_v<std::decay_t<Args>...>))
-    std::pair<mailbox::message_ptr, actor_zeta::unique_future<R>>
+    [[nodiscard]] std::pair<mailbox::message_ptr, actor_zeta::unique_future<R>>
     make_message(
         std::pmr::memory_resource* resource,
         Name&& name,

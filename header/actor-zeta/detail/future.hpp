@@ -22,6 +22,8 @@ namespace actor_zeta {
     // The user-facing promise for explicit promise/future pairs.
     template<typename T>
     class promise final {
+        static_assert(!std::is_reference_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>,
+                      "promise<T>: T must not be a reference or cv-qualified type");
     private:
         using state_type = detail::shared_state<T>;
 
@@ -128,7 +130,9 @@ namespace actor_zeta {
     };
 
     template<typename T>
-    class unique_future final {
+    class [[nodiscard]] unique_future final {
+        static_assert(!std::is_reference_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>,
+                      "unique_future<T>: T must not be a reference or cv-qualified type");
     public:
         // Must be public: coroutine_traits looks it up.
         struct promise_type;
@@ -520,9 +524,11 @@ namespace actor_zeta {
     }
 
     template<typename T>
-    [[nodiscard]] unique_future<T> make_ready_future(std::pmr::memory_resource* res, T&& value) {
+        requires(!std::is_void_v<std::decay_t<T>>)
+    [[nodiscard]] unique_future<std::decay_t<T>> make_ready_future(std::pmr::memory_resource* res, T&& value) {
+        using value_t = std::decay_t<T>;
         assert(res && "make_ready_future: resource must not be null");
-        promise<T> p(res);
+        promise<value_t> p(res);
         auto f = p.get_future();  // Get future BEFORE set_value
         p.set_value(std::forward<T>(value));
         return f;

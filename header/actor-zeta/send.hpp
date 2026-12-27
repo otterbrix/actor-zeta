@@ -98,6 +98,11 @@ namespace actor_zeta {
         -> detail::send_result_t<Actor, typename type_traits::callable_trait<Method>::result_type> {
         using result_type = typename type_traits::callable_trait<Method>::result_type;
 
+        static_assert(
+            std::is_base_of_v<Actor, std::remove_cv_t<ActorPtr>> ||
+                std::is_base_of_v<std::remove_cv_t<ActorPtr>, Actor>,
+            "send(): ActorPtr is unrelated to the method's Actor class");
+
         static_assert(detail::validate_method_for_send<Actor, Method>::valid,
                       "send(): Method validation failed - see above for details");
 

@@ -13,22 +13,26 @@ namespace actor_zeta { namespace mailbox {
 
     using message_id = uint64_t;
 
-    constexpr message_id
+    static_assert((detail::high_message_priority << 60) == 0 &&
+                  (detail::normal_message_priority << 60) != 0,
+                  "priority bits must distinguish high and normal priority");
+
+    [[nodiscard]] constexpr message_id
     make_message_id(normal_priority_constant, uint64_t value) {
         return value | (detail::normal_message_priority << 60);
     }
 
-    constexpr message_id
+    [[nodiscard]] constexpr message_id
     make_message_id(high_priority_constant, uint64_t value) {
         return value;
     }
 
-    constexpr uint64_t message_priority(message_id id) noexcept {
+    [[nodiscard]] constexpr uint64_t message_priority(message_id id) noexcept {
         return (id >> 60) & 0x3;
     }
 
     template<priority P = priority::normal>
-    constexpr message_id make_message_id(uint64_t value = 0) {
+    [[nodiscard]] constexpr message_id make_message_id(uint64_t value = 0) {
         return make_message_id(std::integral_constant<priority, P>{}, value);
     }
 

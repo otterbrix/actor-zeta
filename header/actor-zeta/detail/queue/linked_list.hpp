@@ -16,6 +16,12 @@ namespace actor_zeta { namespace detail {
                           std::is_same_v<Deleter, typename declared_deleter<T>::type>,
                       "T declares its own deleter_type -- instantiate this queue with it, "
                       "or leftover elements are freed with the wrong allocator");
+        static_assert(std::is_base_of_v<typename T::node_type, T>,
+                      "linked_list<T>: T must inherit from T::node_type");
+        static_assert(std::is_default_constructible_v<Deleter>,
+                      "linked_list<T, Deleter>: Deleter must be default-constructible");
+        static_assert(std::is_nothrow_invocable_v<Deleter&, T*>,
+                      "linked_list<T, Deleter>: Deleter(T*) must be noexcept");
 
     public:
         using value_type = T;
@@ -76,7 +82,7 @@ namespace actor_zeta { namespace detail {
             drain(fn);
         }
 
-        unique_pointer pop_front() {
+        [[nodiscard]] unique_pointer pop_front() {
             unique_pointer result;
             if (!empty()) {
                 auto ptr = promote(head_.next);

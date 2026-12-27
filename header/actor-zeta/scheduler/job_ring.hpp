@@ -24,9 +24,9 @@ namespace actor_zeta { namespace scheduler {
         job_ring(const job_ring&) = delete;
         job_ring& operator=(const job_ring&) = delete;
 
-        bool empty() const noexcept { return size == 0; }
+        [[nodiscard]] bool empty() const noexcept { return size == 0; }
 
-        job_ptr front() const noexcept {
+        [[nodiscard]] job_ptr front() const noexcept {
             assert(size != 0 && "job_ring::front() on empty ring");
             return jobs[head];
         }
@@ -39,7 +39,7 @@ namespace actor_zeta { namespace scheduler {
             ++size;
         }
 
-        job_ptr pop_front() noexcept {
+        [[nodiscard]] job_ptr pop_front() noexcept {
             assert(size != 0 && "job_ring::pop_front() on empty ring");
             const job_ptr job = jobs[head];
             head = (head + 1) % capacity;

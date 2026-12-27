@@ -22,7 +22,7 @@ namespace actor_zeta {
         // method-coroutine producer resumes us (final_awaiter); a promise<T>-backed state --
         // everything send() returns -- completes flag-only, and our own driver's drain picks us up.
         template<typename StateT>
-        inline detail::coroutine_handle<>
+        [[nodiscard]] inline detail::coroutine_handle<>
         future_await_suspend_cas(StateT* state, detail::coroutine_handle<> h) noexcept {
             detail::coroutine_handle<> expected = nullptr;
             if (state->continuation_.compare_exchange_strong(
@@ -151,6 +151,15 @@ namespace actor_zeta {
                               "auto [needs_sched, f] = send(target, &T::m, args...); "
                               "record needs_sched for this actor's owner, who enqueues the "
                               "target -- an actor holds no scheduler; "
+                              "then auto r = co_await std::move(f);");
+                return detail::suspend_never{};
+            }
+
+            template<typename U>
+            auto await_transform(std::pair<bool, unique_future<U>>&) noexcept {
+                static_assert(sizeof(U) == 0,
+                              "co_await on a send() result pair never completes. Split it: "
+                              "auto [needs_sched, f] = send(target, &T::m, args...); "
                               "then auto r = co_await std::move(f);");
                 return detail::suspend_never{};
             }

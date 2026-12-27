@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory_resource>
+#include <type_traits>
 
 namespace actor_zeta::detail {
 
@@ -19,6 +20,17 @@ namespace actor_zeta::detail {
             return (header_size + align - 1) & ~(align - 1);
         }
     };
+
+    static_assert(std::is_standard_layout_v<coro_frame_header>,
+                  "coro_frame_header must be standard-layout");
+    static_assert(std::is_trivially_copyable_v<coro_frame_header>,
+                  "coro_frame_header must be trivially copyable");
+    static_assert(coro_frame_header::padded_size() >= sizeof(coro_frame_header),
+                  "padded_size() must cover coro_frame_header");
+    static_assert(coro_frame_header::padded_size() % alignof(std::max_align_t) == 0,
+                  "padded_size() must preserve max_align_t alignment");
+    static_assert(alignof(std::max_align_t) >= alignof(coro_frame_header),
+                  "coro_frame_header alignment must not exceed max_align_t");
 
     // Allocate coroutine frame with header, returns pointer after header
     // Requires: res != nullptr (coroutines must be actor member functions)

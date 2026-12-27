@@ -14,6 +14,8 @@ namespace actor_zeta { namespace detail {
 
     template<class T>
     struct declared_deleter<T, std::void_t<typename T::deleter_type>> {
+        static_assert(!std::is_void_v<typename T::deleter_type>,
+                      "T::deleter_type must not be void");
         static constexpr bool present = true;
         using type = typename T::deleter_type;
     };
