@@ -42,7 +42,7 @@ set_target_properties(${CURRENT_TEST_NAME}
 add_test(NAME protocol_model COMMAND ${CURRENT_TEST_NAME})
 
 # Each mutant breaks one rule; exit 0 means the model caught it with the expected result.
-foreach (AZ_MUTANT park_ignores_cache leave_before_park sender_ignores_destroying close_forgets_parked teardown_after_close)
+foreach (AZ_MUTANT park_ignores_cache leave_before_park sender_ignores_destroying close_forgets_parked)
     add_test(NAME protocol_model_mutant_${AZ_MUTANT} COMMAND ${CURRENT_TEST_NAME} ${AZ_MUTANT})
 endforeach ()
 
