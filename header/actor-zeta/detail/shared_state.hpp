@@ -45,6 +45,12 @@ namespace actor_zeta::detail {
 #ifdef __cpp_exceptions
         std::exception_ptr exception_{};
 #endif
+#ifndef NDEBUG
+        // The actor whose mailbox holds the message this state answers, marked by send(); null for a
+        // promise or a method's own state. Awaiting a state marked with yourself never ends: the
+        // message waits in your own mailbox, behind the await (cooperative_actor stops the process).
+        const void* target_ = nullptr;
+#endif
 
         explicit shared_state(std::pmr::memory_resource* r) noexcept
             : resource_(r)

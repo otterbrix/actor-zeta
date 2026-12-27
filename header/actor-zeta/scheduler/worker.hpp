@@ -64,32 +64,33 @@ namespace actor_zeta { namespace scheduler {
     private:
         void run() {
             for (;;) {
-                auto node = policy_.dequeue(this);
-                assert(node && "Dequeued null job");
-                policy_.before_resume(this, *node);
-                auto res = node->resume(max_throughput_);
-                policy_.after_resume(this, *node);
+                job_ptr job = policy_.dequeue(this);
+                assert(job && "Dequeued null job");
+                policy_.before_resume(this, job);
+                auto res = job.resume(max_throughput_);
+                policy_.after_resume(this, job);
                 switch (res) {
                     case resume_result::resume: {
-                        // A `resume` that handled nothing is a spin on something the
-                        // mailbox cannot deliver; re-enqueueing has no yield of its own,
-                        // so without this one job can peg a core. Throughput exhaustion
-                        // reports messages_processed > 0 and pays nothing here.
-                        if (res.messages_processed == 0) {
+                        // A `resume` that handled nothing -- no message taken, no chain
+                        // continued -- is a spin on something the mailbox cannot deliver;
+                        // re-enqueueing has no yield of its own, so without this one job can
+                        // peg a core. Throughput exhaustion, or a chain moved on after a
+                        // settled co_await, reports handled > 0 and pays nothing here.
+                        if (res.handled == 0) {
                             std::this_thread::yield();
                         }
-                        policy_.resume_job_later(this, std::move(node));
+                        policy_.resume_job_later(this, job);
                         break;
                     }
                     case resume_result::done: {
-                        policy_.after_completion(this, *node);
+                        policy_.after_completion(this, job);
                         break;
                     }
                     case resume_result::awaiting: {
                         break;
                     }
                     case resume_result::shutdown: {
-                        policy_.after_completion(this, *node);
+                        policy_.after_completion(this, job);
                         policy_.before_shutdown(this);
                         return;
                     }

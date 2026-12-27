@@ -5,6 +5,8 @@
 
 #include "actor-zeta/scheduler/job_ptr.hpp"
 
+#include <algorithm>
+#include <cassert>
 #include <limits>
 
 namespace actor_zeta { namespace test {
@@ -18,7 +20,7 @@ namespace actor_zeta { namespace test {
 
     void scheduler_test_t::stop() {
         // "queue non-empty" is not a termination condition: a behavior suspended on a
-        // pending co_await legitimately returns `resume` with zero messages handled,
+        // pending co_await legitimately returns `resume` with nothing handled,
         // forever. Drain until a full sweep of the queue makes no progress.
         for (;;) {
             const size_t n = jobs.size();
@@ -27,7 +29,7 @@ namespace actor_zeta { namespace test {
             }
             size_t progressed = 0;
             for (size_t i = 0; i < n && run_once(); ++i) {
-                progressed += last_messages_processed_;
+                progressed += last_handled_;
             }
             if (progressed == 0) {
                 return;
@@ -36,6 +38,11 @@ namespace actor_zeta { namespace test {
     }
 
     void scheduler_test_t::enqueue(scheduler::job_ptr job) {
+        // One turn per actor: a second job for a queued actor is a dropped verdict or a blind
+        // enqueue, and on a real scheduler two workers would resume the actor at once.
+        assert(std::none_of(jobs.begin(), jobs.end(),
+                            [&](const scheduler::job_ptr& queued) { return queued.raw_ptr() == job.raw_ptr(); }) &&
+               "scheduler_test_t::enqueue: the actor already has a job queued");
         jobs.push_back(job);
     }
 
@@ -46,7 +53,7 @@ namespace actor_zeta { namespace test {
         auto job = jobs.front();
         jobs.pop_front();
         auto info = job.resume(1);
-        last_messages_processed_ = info.messages_processed;
+        last_handled_ = info.handled;
         switch (info.result) {
             case scheduler::resume_result::resume:
                 // FIFO, matching work_sharing::enqueue. push_front would let one

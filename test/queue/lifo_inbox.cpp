@@ -5,6 +5,7 @@
 
 #include <actor-zeta/detail/queue/lifo_inbox.hpp>
 #include <actor-zeta/detail/queue/singly_linked.hpp>
+#include <actor-zeta/mailbox/default_mailbox.hpp>
 #include <actor-zeta/mailbox/make_message.hpp>
 #include <actor-zeta/mailbox/message.hpp>
 
@@ -23,6 +24,13 @@ namespace {
     }
 
     using inbox_type = lifo_inbox<inode>;
+
+    // A turn is handed out only by the push that unblocks the reader: nothing may unpark an inbox,
+    // or a mailbox, without a message -- it would hand out a turn nobody holds.
+    template<class Queue>
+    concept unparks_without_message = requires(Queue& q) { q.try_unblock(); };
+    static_assert(!unparks_without_message<inbox_type>);
+    static_assert(!unparks_without_message<actor_zeta::mailbox::default_mailbox>);
 
     struct fixture {
         inbox_type inbox;
