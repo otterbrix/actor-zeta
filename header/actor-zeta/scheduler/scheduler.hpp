@@ -35,7 +35,9 @@ namespace actor_zeta { namespace scheduler {
         ~scheduler_t() {
             if (workers_) {
                 for (size_t i = 0; i < num_workers_; ++i) {
-                    pmr::deallocate_ptr(resource_, workers_[i]);
+                    if (workers_[i]) {
+                        pmr::deallocate_ptr(resource_, workers_[i]);
+                    }
                 }
                 resource_->deallocate(workers_, num_workers_ * sizeof(worker_type*), alignof(worker_type*));
             }
@@ -50,6 +52,7 @@ namespace actor_zeta { namespace scheduler {
         }
 
         worker_type* worker_by_id(size_t x) {
+            assert(workers_ && x < num_workers_ && "scheduler_t::worker_by_id: out of range or not started");
             return workers_[x];
         }
 
@@ -58,21 +61,57 @@ namespace actor_zeta { namespace scheduler {
         }
 
         void start() {
+            assert(!started_ && "scheduler_t::start() called twice");
+            if (started_ || num_workers_ == 0) {
+                return;
+            }
             typename worker_type::policy_data init{this};
             workers_ = static_cast<worker_type**>(
                 resource_->allocate(num_workers_ * sizeof(worker_type*), alignof(worker_type*)));
             for (size_t i = 0; i < num_workers_; ++i) {
-                workers_[i] = pmr::allocate_ptr<worker_type>(resource_, i, this, init, max_throughput_);
+                workers_[i] = nullptr;
             }
 
-            for (size_t i = 0; i < num_workers_; ++i) {
-                workers_[i]->start();
+            size_t started_count = 0;
+#ifdef __cpp_exceptions
+            try {
+#endif
+                for (size_t i = 0; i < num_workers_; ++i) {
+                    workers_[i] = pmr::allocate_ptr<worker_type>(resource_, i, this, init, max_throughput_);
+                }
+                for (size_t i = 0; i < num_workers_; ++i) {
+                    workers_[i]->start();
+                    ++started_count;
+                }
+#ifdef __cpp_exceptions
+            } catch (...) {
+                rollback_start(started_count);
+                throw;
             }
+#else
+            (void)started_count;
+#endif
+            started_ = true;
+            stopped_ = false;
         }
 
         void stop() {
-            // One shutdown job per worker, one at a time: whichever worker takes it finishes what
-            // it was running and leaves its loop.
+            if (!started_ || stopped_) {
+                return;
+            }
+            stopped_ = true;
+            shutdown_started(num_workers_);
+        }
+
+        template<typename T>
+        void enqueue(T* actor) {
+            policy_.central_enqueue(this, actor);
+        }
+
+    private:
+        void shutdown_started(size_t count) {
+            // One shutdown job per started worker, one at a time: whichever worker takes it
+            // finishes what it was running and leaves its loop.
             struct shutdown_helper {
                 resume_info resume(size_t) {
                     std::unique_lock<std::mutex> guard(mtx);
@@ -92,31 +131,43 @@ namespace actor_zeta { namespace scheduler {
                 size_t completed_count = 0;
             };
             shutdown_helper sh;
-            for (size_t i = 0; i < num_workers_; ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 workers_[i]->external_enqueue(&sh);
                 sh.wait_for_completion();
             }
 
-            for (size_t i = 0; i < num_workers_; ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 workers_[i]->get_thread().join();
             }
 
             auto clear_job = [](job_ptr) {};
-            for (size_t i = 0; i < num_workers_; ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 policy_.foreach_resumable(workers_[i], clear_job);
             }
             policy_.foreach_central_resumable(this, clear_job);
         }
 
-        template<typename T>
-        void enqueue(T* actor) {
-            policy_.central_enqueue(this, actor);
+        void rollback_start(size_t started_count) noexcept {
+            if (started_count > 0) {
+                shutdown_started(started_count);
+            }
+            if (workers_) {
+                for (size_t i = 0; i < num_workers_; ++i) {
+                    if (workers_[i]) {
+                        pmr::deallocate_ptr(resource_, workers_[i]);
+                    }
+                }
+                resource_->deallocate(workers_, num_workers_ * sizeof(worker_type*), alignof(worker_type*));
+                workers_ = nullptr;
+            }
+            started_ = false;
+            stopped_ = false;
         }
-
-    private:
         std::pmr::memory_resource* resource_;
         size_t max_throughput_;
         size_t num_workers_;
+        bool started_ = false;
+        bool stopped_ = false;
         worker_type** workers_ = nullptr; // num_workers_ of them, from resource_, made by start()
         policy_data data_;
         Policy policy_;

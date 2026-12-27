@@ -31,6 +31,53 @@ namespace {
         }
     }
 
+    struct throw_on_invoke_arg {
+        static inline int moves_left = 100;
+        throw_on_invoke_arg() noexcept = default;
+        throw_on_invoke_arg(const throw_on_invoke_arg&) = default;
+        throw_on_invoke_arg(throw_on_invoke_arg&&) {
+            if (--moves_left == 0) {
+                throw std::runtime_error("arg move boom");
+            }
+        }
+    };
+
+    struct throw_on_copy_result {
+        bool boom = false;
+        explicit throw_on_copy_result(bool b = false) noexcept : boom(b) {}
+        throw_on_copy_result(const throw_on_copy_result& o) : boom(o.boom) {
+            if (boom) {
+                throw std::runtime_error("result copy boom");
+            }
+        }
+        throw_on_copy_result(throw_on_copy_result&&) noexcept = default;
+    };
+
+    class copy_throw_actor final : public basic_actor<copy_throw_actor> {
+    public:
+        explicit copy_throw_actor(std::pmr::memory_resource* res)
+            : basic_actor<copy_throw_actor>(res) {}
+
+        unique_future<int> take_arg(throw_on_invoke_arg) { co_return 1; }
+
+        unique_future<throw_on_copy_result> return_copy(bool boom) {
+            const throw_on_copy_result r(boom);
+            co_return r;
+        }
+
+        using dispatch_traits = actor_zeta::dispatch_traits<&copy_throw_actor::take_arg,
+                                                            &copy_throw_actor::return_copy>;
+
+        behavior_t behavior(mailbox::message* msg) {
+            const auto cmd = msg->command();
+            if (cmd == msg_id<copy_throw_actor, &copy_throw_actor::take_arg>) {
+                co_await dispatch(this, &copy_throw_actor::take_arg, msg);
+            } else if (cmd == msg_id<copy_throw_actor, &copy_throw_actor::return_copy>) {
+                co_await dispatch(this, &copy_throw_actor::return_copy, msg);
+            }
+        }
+    };
+
     class thrower_actor final : public basic_actor<thrower_actor> {
     public:
         explicit thrower_actor(std::pmr::memory_resource* resource)
@@ -351,6 +398,55 @@ int main() {
         auto future = actor->outer(21);
         check(future.is_ready() && !future.failed(), "success path: ready and not failed");
         check(std::move(future).take_ready() == 43, "success path: outer(21) == 43");
+    }
+
+    // Cycle 1: exception thrown inside invoke_actor_method (before method body / outside old try).
+    {
+        auto ct = spawn<copy_throw_actor>(resource);
+        throw_on_invoke_arg::moves_left = 100;
+        auto [needs_sched, future] = send(ct.get(), &copy_throw_actor::take_arg, throw_on_invoke_arg{});
+        throw_on_invoke_arg::moves_left = 1; // throw during invoke_actor_method's by-value parameter move
+        if (needs_sched) {
+            while (ct->resume(1).result == scheduler::resume_result::resume) {}
+        }
+        check(future.is_ready() && future.failed(), "invoke_actor_method throw: failed");
+        check(future.error() == std::make_error_code(std::errc::interrupted),
+              "invoke_actor_method throw: interrupted (not broken_pipe)");
+        bool rethrown = false;
+        std::string what;
+        try {
+            (void)std::move(future).take_ready();
+        } catch (const std::runtime_error& e) {
+            rethrown = true;
+            what = e.what();
+        }
+        check(rethrown && what == "arg move boom", "invoke_actor_method throw: original exception");
+    }
+
+    // Cycle 2: throwing copy constructor in return_value(const T&) and promise<T>::set_value().
+    {
+        auto ct = spawn<copy_throw_actor>(resource);
+        auto f = ct->return_copy(true);
+        check(f.is_ready() && f.failed(), "return_value(const T&) throw: failed (no terminate)");
+        bool rethrown = false;
+        try {
+            (void)std::move(f).take_ready();
+        } catch (const std::runtime_error& e) {
+            rethrown = (std::string(e.what()) == "result copy boom");
+        }
+        check(rethrown, "return_value(const T&) throw: original exception");
+
+        promise<throw_on_copy_result> p(resource);
+        auto pf = p.get_future();
+        const throw_on_copy_result bad(true);
+        bool p_threw = false;
+        try {
+            p.set_value(bad);
+        } catch (const std::runtime_error& e) {
+            p_threw = (std::string(e.what()) == "result copy boom");
+        }
+        check(p_threw, "promise::set_value throw: propagates instead of terminate");
+        (void)pf;
     }
 
     std::printf("\n%s (%d failure(s))\n", failures == 0 ? "PASSED" : "FAILED", failures);

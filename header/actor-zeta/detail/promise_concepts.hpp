@@ -22,7 +22,8 @@ namespace actor_zeta {
                 std::move_constructible<T> &&
                 std::destructible<T> &&
                 !std::is_reference_v<T> &&
-                !std::is_const_v<T>
+                !std::is_const_v<T> &&
+                !std::is_volatile_v<T>
             );
 
         // Basic promise_type requirements
@@ -53,6 +54,13 @@ namespace actor_zeta {
         };
 
         template<typename P>
+        concept promise_has_deallocation = requires(void* ptr, std::size_t s) {
+            { P::operator delete(ptr, s) } noexcept;
+        } || requires(void* ptr) {
+            { P::operator delete(ptr) } noexcept;
+        };
+
+        template<typename P>
         concept promise_has_return_void = requires(P p) {
             { p.return_void() } -> std::same_as<void>;
         };
@@ -72,6 +80,7 @@ namespace actor_zeta {
             promise_has_final_suspend<P> &&
             promise_has_unhandled_exception<P> &&
             promise_has_allocation<P> &&
+            promise_has_deallocation<P> &&
             promise_has_return_value<P, T>;
 
         // Combined concept for void promise_type
@@ -83,6 +92,7 @@ namespace actor_zeta {
             promise_has_final_suspend<P> &&
             promise_has_unhandled_exception<P> &&
             promise_has_allocation<P> &&
+            promise_has_deallocation<P> &&
             promise_has_return_void<P>;
 
         template<typename Actor>

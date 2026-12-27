@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -54,6 +55,13 @@ namespace actor_zeta { namespace detail {
         return getSize<align_up(N, alignof(Head)) + sizeof(Head), Args...>();
     }
 
+    template<class... Args>
+    constexpr std::size_t getMaxAlign() noexcept {
+        std::size_t max_align = alignof(std::max_align_t);
+        ((max_align = alignof(Args) > max_align ? alignof(Args) : max_align), ...);
+        return max_align;
+    }
+
     template<typename T>
     void destroy(void* object) noexcept {
         static_cast<T*>(object)->~T();
@@ -67,61 +75,54 @@ namespace actor_zeta { namespace detail {
             destroyer_t destroyer;
         };
 
+        static_assert(std::is_trivially_copyable_v<objects_t>,
+                      "rtt::objects_t must be trivially copyable");
+        static_assert(std::is_standard_layout_v<objects_t>,
+                      "rtt::objects_t must be standard-layout");
+
         std::pmr::memory_resource* memory_resource_ = nullptr;
 
-        std::size_t capacity_ = 0;
-        std::size_t volume_ = 0;
+        std::size_t alloc_size_ = 0;
+        std::size_t alloc_align_ = alignof(std::max_align_t);
 
-        void* allocation_ = nullptr;
         char* data_ = nullptr;
 
         objects_t* objects_ = nullptr;
         std::size_t objects_idx_ = 0;
 
         void clear() noexcept {
-            auto tmp = data_;
             // Destroy in reverse order (LIFO)
             for (std::size_t i = objects_idx_; i-- > 0; ) {
-                objects_[i].destroyer(tmp + objects_[i].offset);
+                objects_[i].destroyer(data_ + objects_[i].offset);
             }
 
-            if (allocation_) {
-                std::size_t aligned_capacity = align_up(capacity_, alignof(objects_t));
-                std::size_t allocated_size = aligned_capacity + objects_idx_ * sizeof(objects_t);
-                memory_resource_->deallocate(allocation_, allocated_size);
+            if (data_ && memory_resource_) {
+                memory_resource_->deallocate(data_, alloc_size_, alloc_align_);
             }
+        }
 
-            volume_ = 0;
+        void reset_fields() noexcept {
             objects_idx_ = 0;
-            allocation_ = nullptr;
+            alloc_size_ = 0;
+            alloc_align_ = alignof(std::max_align_t);
             data_ = nullptr;
             objects_ = nullptr;
-            capacity_ = 0;
         }
 
         template<typename T>
-        char* try_to_align() {
-            auto space_left = capacity_ - volume_;
-            void* creation_place = data_ + volume_;
-            auto aligned_place = std::align(alignof(T), sizeof(T), creation_place, space_left);
-            return static_cast<char*>(aligned_place);
-        }
-
-        template<typename T>
-        [[nodiscard]] char* force_align() {
-            char* result = try_to_align<T>();
-            assert(result && "force_align: insufficient capacity");
-            return result ? result : (std::abort(), nullptr);
-        }
-
-        template<typename T>
-        void push_back_no_realloc(T&& object) {
+        void push_back_no_realloc(T&& object, std::size_t& volume, std::size_t capacity) {
             using raw_type = actor_zeta::type_traits::decay_t<T>;
-            auto creation_place = force_align<raw_type>();
-            new (creation_place) raw_type(std::forward<T>(object));
-            const auto new_offset = static_cast<std::size_t>(creation_place - data_);
+            auto space_left = capacity - volume;
+            void* creation_place = data_ + volume;
+            auto* aligned_place = static_cast<char*>(std::align(alignof(raw_type), sizeof(raw_type), creation_place, space_left));
+            assert(aligned_place && "push_back_no_realloc: insufficient capacity");
+            if (!aligned_place) {
+                std::abort();
+            }
+            new (aligned_place) raw_type(std::forward<T>(object));
+            const auto new_offset = static_cast<std::size_t>(aligned_place - data_);
             objects_[objects_idx_++] = objects_t{new_offset, &destroy<raw_type>};
-            volume_ = new_offset + sizeof(raw_type);
+            volume = new_offset + sizeof(raw_type);
         }
 
         std::size_t offset(std::size_t index) const {
@@ -143,9 +144,6 @@ namespace actor_zeta { namespace detail {
         template<typename... Args>
         explicit rtt(std::pmr::memory_resource* resource, Args&&... args)
             : memory_resource_(check_resource(resource))
-            , capacity_(0)
-            , volume_(0)
-            , allocation_(nullptr)
             , data_(nullptr)
             , objects_(nullptr)
             , objects_idx_(0) {
@@ -157,19 +155,29 @@ namespace actor_zeta { namespace detail {
                 return;
             }
 
-            constexpr std::size_t sz = getSize<0, Args...>();
+            constexpr std::size_t sz = getSize<0, actor_zeta::type_traits::decay_t<Args>...>();
+            constexpr std::size_t max_align = getMaxAlign<objects_t, actor_zeta::type_traits::decay_t<Args>...>();
             constexpr std::size_t aligned_capacity = align_up(sz, alignof(objects_t));
             constexpr std::size_t total_size = aligned_capacity + sizeof...(Args) * sizeof(objects_t);
 
-            capacity_ = sz;
-            allocation_ = memory_resource_->allocate(total_size);
-            assert(allocation_);
-            data_ = static_cast<char*>(allocation_);
+            alloc_size_ = total_size;
+            alloc_align_ = max_align;
+            data_ = static_cast<char*>(memory_resource_->allocate(total_size, max_align));
             assert(data_);
             objects_ = static_cast<objects_t*>(static_cast<void*>(data_ + aligned_capacity));
             assert(objects_);
 
-            (push_back_no_realloc(std::forward<Args>(args)), ...);
+            std::size_t volume = 0;
+#ifdef __cpp_exceptions
+            try {
+                (push_back_no_realloc(std::forward<Args>(args), volume, sz), ...);
+            } catch (...) {
+                clear();
+                throw;
+            }
+#else
+            (push_back_no_realloc(std::forward<Args>(args), volume, sz), ...);
+#endif
 
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::templated_ctor_++;
@@ -178,9 +186,6 @@ namespace actor_zeta { namespace detail {
 
         rtt(std::pmr::memory_resource* resource)
             : memory_resource_(check_resource(resource))
-            , capacity_(0)
-            , volume_(0)
-            , allocation_(nullptr)
             , data_(nullptr)
             , objects_(nullptr)
             , objects_idx_(0) {
@@ -193,19 +198,13 @@ namespace actor_zeta { namespace detail {
 
         rtt(rtt&& other) noexcept
             : memory_resource_(other.memory_resource_)
-            , capacity_(other.capacity_)
-            , volume_(other.volume_)
-            , allocation_(other.allocation_)
+            , alloc_size_(other.alloc_size_)
+            , alloc_align_(other.alloc_align_)
             , data_(other.data_)
             , objects_(other.objects_)
             , objects_idx_(other.objects_idx_) {
             other.memory_resource_ = nullptr;
-            other.capacity_ = 0;
-            other.volume_ = 0;
-            other.allocation_ = nullptr;
-            other.data_ = nullptr;
-            other.objects_ = nullptr;
-            other.objects_idx_ = 0;
+            other.reset_fields();
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::move_ctor_++;
 #endif
@@ -213,29 +212,21 @@ namespace actor_zeta { namespace detail {
 
         rtt(std::allocator_arg_t, std::pmr::memory_resource* resource, rtt&& other) noexcept
             : memory_resource_(check_resource(resource))
-            , capacity_(0)
-            , volume_(0)
-            , allocation_(nullptr)
             , data_(nullptr)
             , objects_(nullptr)
             , objects_idx_(0) {
-            // Only same-arena move is supported
-            assert(resource == other.memory_resource_ && "Cross-arena RTT migration is not supported");
+            // Only same-arena move is supported (allow moved-from source).
+            assert((resource == other.memory_resource_ || other.memory_resource_ == nullptr)
+                   && "Cross-arena RTT migration is not supported");
 
-            capacity_ = other.capacity_;
-            volume_ = other.volume_;
-            allocation_ = other.allocation_;
+            alloc_size_ = other.alloc_size_;
+            alloc_align_ = other.alloc_align_;
             data_ = other.data_;
             objects_ = other.objects_;
             objects_idx_ = other.objects_idx_;
 
             other.memory_resource_ = nullptr;
-            other.capacity_ = 0;
-            other.volume_ = 0;
-            other.allocation_ = nullptr;
-            other.data_ = nullptr;
-            other.objects_ = nullptr;
-            other.objects_idx_ = 0;
+            other.reset_fields();
 
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::move_ctor_++;
@@ -259,20 +250,14 @@ namespace actor_zeta { namespace detail {
             clear();
 
             memory_resource_ = other.memory_resource_;
-            capacity_ = other.capacity_;
-            volume_ = other.volume_;
-            allocation_ = other.allocation_;
+            alloc_size_ = other.alloc_size_;
+            alloc_align_ = other.alloc_align_;
             data_ = other.data_;
             objects_ = other.objects_;
             objects_idx_ = other.objects_idx_;
 
             other.memory_resource_ = nullptr;
-            other.capacity_ = 0;
-            other.volume_ = 0;
-            other.allocation_ = nullptr;
-            other.data_ = nullptr;
-            other.objects_ = nullptr;
-            other.objects_idx_ = 0;
+            other.reset_fields();
 
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::move_operator_++;
@@ -286,11 +271,15 @@ namespace actor_zeta { namespace detail {
 
         template<typename T>
         const T& get(std::size_t index) const {
+            static_assert(!std::is_reference_v<T> && !std::is_void_v<T>,
+                          "rtt::get<T>: T must not be a reference or void");
             return get_by_offset<T>(offset(index));
         }
 
         template<typename T>
         T& get(std::size_t index) {
+            static_assert(!std::is_reference_v<T> && !std::is_void_v<T>,
+                          "rtt::get<T>: T must not be a reference or void");
             return get_by_offset<T>(offset(index));
         }
 
@@ -298,22 +287,58 @@ namespace actor_zeta { namespace detail {
             return objects_idx_;
         }
 
-        std::size_t volume() const noexcept {
-            return volume_;
-        }
-
-        std::size_t capacity() const noexcept {
-            return capacity_;
-        }
-
         bool empty() const noexcept {
             return objects_idx_ == 0;
+        }
+
+        template<typename... Args>
+        static constexpr std::size_t body_align() noexcept {
+            return getMaxAlign<objects_t, actor_zeta::type_traits::decay_t<Args>...>();
+        }
+
+        template<typename... Args>
+        static constexpr std::size_t body_size() noexcept {
+            constexpr std::size_t sz = getSize<0, actor_zeta::type_traits::decay_t<Args>...>();
+            constexpr std::size_t aligned_capacity = align_up(sz, alignof(objects_t));
+            return aligned_capacity + sizeof...(Args) * sizeof(objects_t);
+        }
+
+        // Constructs payload inside caller-owned storage (e.g. trailing bytes of a message block).
+        // memory_resource_ stays nullptr so clear() destroys elements without freeing the buffer.
+        template<typename... Args>
+        void construct_in_place(void* storage, Args&&... args) {
+            constexpr std::size_t sz = getSize<0, actor_zeta::type_traits::decay_t<Args>...>();
+            constexpr std::size_t aligned_capacity = align_up(sz, alignof(objects_t));
+            memory_resource_ = nullptr;
+            alloc_size_ = 0;
+            alloc_align_ = alignof(std::max_align_t);
+            data_ = static_cast<char*>(storage);
+            objects_ = static_cast<objects_t*>(static_cast<void*>(data_ + aligned_capacity));
+            objects_idx_ = 0;
+
+            std::size_t volume = 0;
+#ifdef __cpp_exceptions
+            try {
+                (push_back_no_realloc(std::forward<Args>(args), volume, sz), ...);
+            } catch (...) {
+                clear();
+                reset_fields();
+                throw;
+            }
+#else
+            (push_back_no_realloc(std::forward<Args>(args), volume, sz), ...);
+#endif
         }
 
         std::pmr::memory_resource* memory_resource() const noexcept {
             return memory_resource_;
         }
     };
+
+    static_assert(std::is_nothrow_move_constructible_v<rtt>,
+                  "rtt must be nothrow move-constructible");
+    static_assert(std::is_nothrow_move_assignable_v<rtt>,
+                  "rtt must be nothrow move-assignable");
 
     template<std::size_t I, class List>
     auto get(rtt& r) -> typename type_traits::type_list_at_t<List, I> {

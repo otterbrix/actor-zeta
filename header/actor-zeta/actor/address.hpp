@@ -47,7 +47,7 @@ namespace actor_zeta::actor {
         template<typename Target>
             requires has_resource_method<Target> && has_enqueue_impl<Target>
         explicit address_t(Target* ptr)
-            : resource_(ptr->resource())
+            : resource_(static_cast<Target*>(safe_cast_ptr(ptr))->resource())
             , ptr_(safe_cast_ptr(ptr))
             , enqueue_fn_(+[](void* p, mailbox::message* msg_raw) {
                   return static_cast<Target*>(p)->enqueue_impl(
@@ -60,10 +60,10 @@ namespace actor_zeta::actor {
         std::pmr::memory_resource* resource() const noexcept;
         operator bool() const noexcept;
         auto operator!() const noexcept -> bool;
-        void swap(address_t& other);
+        void swap(address_t& other) noexcept;
 
         /// Type-erased enqueue - transfers message ownership
-        std::pair<bool, detail::enqueue_result> enqueue_impl(mailbox::message_ptr msg) const;
+        [[nodiscard]] std::pair<bool, detail::enqueue_result> enqueue_impl(mailbox::message_ptr msg) const;
 
     private:
         address_t() noexcept;

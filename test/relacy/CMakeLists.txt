@@ -62,6 +62,6 @@ set_target_properties(${QUEUE_TEST_NAME}
 
 add_test(NAME queue_model COMMAND ${QUEUE_TEST_NAME})
 
-foreach (AZ_MUTANT worker_sleeps_after_requeue outside_enqueue_no_notify)
+foreach (AZ_MUTANT worker_sleeps_after_requeue outside_enqueue_no_notify drop_handoff_notify drop_promote_notify)
     add_test(NAME queue_model_mutant_${AZ_MUTANT} COMMAND ${QUEUE_TEST_NAME} ${AZ_MUTANT})
 endforeach ()

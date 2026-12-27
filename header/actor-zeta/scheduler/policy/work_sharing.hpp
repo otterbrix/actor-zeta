@@ -1,13 +1,14 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <memory_resource>
 #include <mutex>
-#include <new>
 
 #include <actor-zeta/scheduler/forwards.hpp>
 #include <actor-zeta/scheduler/job_ptr.hpp>
+#include <actor-zeta/scheduler/job_ring.hpp>
 #include <actor-zeta/scheduler/policy/unprofiled.hpp>
 
 namespace actor_zeta { namespace scheduler {
@@ -16,60 +17,30 @@ namespace actor_zeta { namespace scheduler {
     public:
         ~work_sharing() override;
 
-        // One FIFO for every worker: a ring of jobs -- plain values -- in memory from the
-        // scheduler's resource. It grows by doubling, under the queue's lock, and never shrinks:
-        // once warmed up, enqueue allocates nothing.
+        // Two FIFOs under one lock:
+        // - jobs: hot runnable queue (outside enqueue() and handled > 0 requeues).
+        // - waiting: cold ring for idle polls (handled == 0, e.g. suspended co_await),
+        //   promoted back to jobs at most once per kWaitPollInterval so idle waiters
+        //   neither burn cores nor starve active jobs.
         struct coordinator_data {
-            explicit coordinator_data(std::pmr::memory_resource* res)
-                : resource(res) {}
+            static constexpr auto kWaitPollInterval = std::chrono::milliseconds(1);
+            static_assert(kWaitPollInterval > std::chrono::milliseconds::zero(),
+                          "work_sharing::kWaitPollInterval must be positive");
 
-            ~coordinator_data() {
-                if (jobs) {
-                    resource->deallocate(jobs, capacity * sizeof(job_ptr), alignof(job_ptr));
-                }
-            }
+            explicit coordinator_data(std::pmr::memory_resource* res)
+                : jobs(res)
+                , waiting(res)
+                , last_promote(std::chrono::steady_clock::now()) {}
 
             coordinator_data(const coordinator_data&) = delete;
             coordinator_data& operator=(const coordinator_data&) = delete;
 
-            // Both under `lock`.
-            void push_back(job_ptr job) {
-                if (size == capacity) {
-                    grow();
-                }
-                new (jobs + (head + size) % capacity) job_ptr(job);
-                ++size;
-            }
-
-            job_ptr pop_front() {
-                const job_ptr job = jobs[head];
-                head = (head + 1) % capacity;
-                --size;
-                return job;
-            }
-
-            std::pmr::memory_resource* resource;
-            job_ptr* jobs = nullptr;
-            std::size_t capacity = 0;
-            std::size_t head = 0;
-            std::size_t size = 0;
+            job_ring jobs;
+            job_ring waiting;
+            std::chrono::steady_clock::time_point last_promote;
+            bool has_wait_sleeper = false;
             std::mutex lock;
             std::condition_variable cv;
-
-        private:
-            void grow() {
-                const std::size_t bigger = capacity == 0 ? 64 : capacity * 2;
-                auto* fresh = static_cast<job_ptr*>(resource->allocate(bigger * sizeof(job_ptr), alignof(job_ptr)));
-                for (std::size_t i = 0; i < size; ++i) {
-                    new (fresh + i) job_ptr(jobs[(head + i) % capacity]);
-                }
-                if (jobs) {
-                    resource->deallocate(jobs, capacity * sizeof(job_ptr), alignof(job_ptr));
-                }
-                jobs = fresh;
-                capacity = bigger;
-                head = 0;
-            }
         };
 
         struct worker_data {
@@ -81,7 +52,7 @@ namespace actor_zeta { namespace scheduler {
         void enqueue(Coordinator* self, job_ptr job) {
             auto& data = cast(self);
             std::unique_lock<std::mutex> guard(data.lock);
-            data.push_back(job);
+            data.jobs.push_back(job);
             guard.unlock();
             data.cv.notify_one();
         }
@@ -98,21 +69,74 @@ namespace actor_zeta { namespace scheduler {
 
         // No notify: the worker that requeues goes straight back to dequeue(), so the queue gains
         // one job and one awake consumer at once. A sleeper woken for this job would only race
-        // that worker for it -- the condvar ping-pong of an idle poll. An outside enqueue()
-        // still wakes.
+        // that worker for it -- the condvar ping-pong of a requeue. An outside enqueue() still wakes.
         template<class Worker>
         void resume_job_later(Worker* self, job_ptr job) {
             auto& data = cast(self->parent());
             std::unique_lock<std::mutex> guard(data.lock);
-            data.push_back(job);
+            data.jobs.push_back(job);
+        }
+
+        // Idle poll (handled == 0): park in the cold waiting ring instead of spinning in the hot FIFO.
+        // No notify: the caller immediately loops back into dequeue().
+        template<class Worker>
+        void resume_job_idle(Worker* self, job_ptr job) {
+            auto& data = cast(self->parent());
+            std::unique_lock<std::mutex> guard(data.lock);
+            data.waiting.push_back(job);
         }
 
         template<class Worker>
         job_ptr dequeue(Worker* self) {
             auto& data = cast(self->parent());
             std::unique_lock<std::mutex> guard(data.lock);
-            data.cv.wait(guard, [&] { return data.size != 0; });
-            return data.pop_front();
+            for (;;) {
+                if (!data.jobs.empty()) {
+                    bool promoted = false;
+                    // Check waiting only when non-empty (no clock call on pure active workloads),
+                    // and promote once per interval even under sustained load to prevent starvation.
+                    if (!data.waiting.empty()) {
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now >= data.last_promote + coordinator_data::kWaitPollInterval) {
+                            promote_waiting_locked(data, now);
+                            promoted = true;
+                        }
+                    }
+                    const job_ptr job = data.jobs.pop_front();
+                    if (promoted && data.jobs.size == 1) {
+                        data.cv.notify_one();
+                    } else if (promoted && data.jobs.size >= 2) {
+                        data.cv.notify_all();
+                    } else if (!data.waiting.empty() && !data.has_wait_sleeper) {
+                        // Timer handoff: wake a sibling to take over the 1 ms waiting timer.
+                        data.cv.notify_one();
+                    }
+                    return job;
+                }
+                if (data.waiting.empty()) {
+                    data.cv.wait(guard, [&] { return !data.jobs.empty() || !data.waiting.empty(); });
+                    continue;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                const auto deadline = data.last_promote + coordinator_data::kWaitPollInterval;
+                if (now >= deadline) {
+                    promote_waiting_locked(data, now);
+                    const job_ptr job = data.jobs.pop_front();
+                    if (data.jobs.size == 1) {
+                        data.cv.notify_one();
+                    } else if (data.jobs.size >= 2) {
+                        data.cv.notify_all();
+                    }
+                    return job;
+                }
+                if (!data.has_wait_sleeper) {
+                    data.has_wait_sleeper = true;
+                    data.cv.wait_until(guard, deadline, [&] { return !data.jobs.empty() || data.waiting.empty(); });
+                    data.has_wait_sleeper = false;
+                } else {
+                    data.cv.wait(guard, [&] { return !data.jobs.empty() || data.waiting.empty() || !data.has_wait_sleeper; });
+                }
+            }
         }
 
         template<class Worker, class UnaryFunction>
@@ -122,9 +146,23 @@ namespace actor_zeta { namespace scheduler {
         void foreach_central_resumable(Coordinator* self, UnaryFunction f) {
             auto& data = cast(self);
             std::unique_lock<std::mutex> guard(data.lock);
-            while (data.size != 0) {
-                f(data.pop_front());
+            while (!data.jobs.empty()) {
+                f(data.jobs.pop_front());
             }
+            while (!data.waiting.empty()) {
+                f(data.waiting.pop_front());
+            }
+        }
+
+    private:
+        static void promote_waiting_locked(coordinator_data& data, std::chrono::steady_clock::time_point now) {
+            // Peek before push_back so a throw from jobs.grow() cannot lose the job.
+            while (!data.waiting.empty()) {
+                const job_ptr job = data.waiting.front();
+                data.jobs.push_back(job);
+                (void)data.waiting.pop_front();
+            }
+            data.last_promote = now;
         }
     };
 

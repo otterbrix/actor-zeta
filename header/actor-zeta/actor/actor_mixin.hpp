@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <memory_resource>
 
 #include <actor-zeta/actor/address.hpp>
@@ -72,7 +73,10 @@ namespace actor_zeta::actor {
 
         static void operator delete(void*, void*, placement_tag) noexcept {}
 
-        static void operator delete(void* ptr) noexcept { detail::ignore_unused(ptr); }
+        static void operator delete(void* ptr) noexcept {
+            detail::ignore_unused(ptr);
+            assert(false && "actor_mixin must not be deleted directly; use pmr::deallocate_ptr or cooperative_actor's destroying delete");
+        }
 
         static void* operator new(size_t, void* ptr) = delete;
         static void* operator new(size_t) = delete;

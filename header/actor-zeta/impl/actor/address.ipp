@@ -55,7 +55,7 @@ namespace actor_zeta { namespace actor {
         return *this;
     }
 
-    void address_t::swap(address_t& other) {
+    void address_t::swap(address_t& other) noexcept {
         using std::swap;
         std::swap(ptr_, other.ptr_);
         std::swap(resource_, other.resource_);

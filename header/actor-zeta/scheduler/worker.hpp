@@ -64,19 +64,33 @@ namespace actor_zeta { namespace scheduler {
     private:
         void run() {
             for (;;) {
+                if constexpr (requires { policy_.before_dequeue(this); }) {
+                    policy_.before_dequeue(this);
+                }
                 job_ptr job = policy_.dequeue(this);
+                if constexpr (requires { policy_.after_dequeue(this, job); }) {
+                    policy_.after_dequeue(this, job);
+                }
                 assert(job && "Dequeued null job");
                 policy_.before_resume(this, job);
                 auto res = job.resume(max_throughput_);
-                policy_.after_resume(this, job);
+                if constexpr (requires { policy_.after_resume(this, job, res); }) {
+                    policy_.after_resume(this, job, res);
+                } else {
+                    policy_.after_resume(this, job);
+                }
                 switch (res) {
                     case resume_result::resume: {
                         // A `resume` that handled nothing -- no message taken, no chain
-                        // continued -- is a spin on something the mailbox cannot deliver;
-                        // re-enqueueing has no yield of its own, so without this one job can
-                        // peg a core. Throughput exhaustion, or a chain moved on after a
-                        // settled co_await, reports handled > 0 and pays nothing here.
+                        // continued -- is an idle poll on a suspended co_await. Policies that
+                        // provide resume_job_idle() park it in a cold waiting ring polled on a
+                        // bounded interval so it neither burns a core nor starves active jobs.
+                        // Custom policies without resume_job_idle() keep the yield+requeue path.
                         if (res.handled == 0) {
+                            if constexpr (requires { policy_.resume_job_idle(this, job); }) {
+                                policy_.resume_job_idle(this, job);
+                                break;
+                            }
                             std::this_thread::yield();
                         }
                         policy_.resume_job_later(this, job);

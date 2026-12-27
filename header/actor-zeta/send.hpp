@@ -48,9 +48,12 @@ namespace actor_zeta {
             auto [msg, future] = detail::make_message<value_type>(
                 actor->resource(), cmd, std::forward<Args>(args)...);
 #ifndef NDEBUG
-            // The actor that answers (see shared_state::target_); a base pointer is cast down to it.
+            // The actor that answers (see shared_state::target_); always store the most-derived
+            // pointer so it matches static_cast<const void*>(self()) even with multiple inheritance.
             if constexpr (std::is_base_of_v<ActorPtr, Actor>) {
                 future.internal_state()->target_ = static_cast<const Actor*>(actor);
+            } else if constexpr (std::is_base_of_v<Actor, ActorPtr>) {
+                future.internal_state()->target_ = static_cast<const ActorPtr*>(actor);
             }
 #endif
 
@@ -95,12 +98,19 @@ namespace actor_zeta {
         -> detail::send_result_t<Actor, typename type_traits::callable_trait<Method>::result_type> {
         using result_type = typename type_traits::callable_trait<Method>::result_type;
 
+        static_assert(
+            std::is_base_of_v<Actor, std::remove_cv_t<ActorPtr>> ||
+                std::is_base_of_v<std::remove_cv_t<ActorPtr>, Actor>,
+            "send(): ActorPtr is unrelated to the method's Actor class");
+
         static_assert(detail::validate_method_for_send<Actor, Method>::valid,
                       "send(): Method validation failed - see above for details");
 
         static_assert(!std::is_same_v<result_type, bool>,
                       "Actor methods must not return bool. "
                       "Use void or other types - all return results via promise/future.");
+
+        assert(actor != nullptr && "target actor must not be null");
 
         using methods = typename Actor::dispatch_traits::methods;
 

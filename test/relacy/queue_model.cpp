@@ -4,8 +4,10 @@
 /// worker that requeues goes straight back to dequeue(). The claim to check: no state with a job
 /// in the queue and every worker asleep. Relacy reports such a state as a deadlock (the outside
 /// thread is gone, so nobody is left to wake the workers). Also checked: every job finishes.
-/// The pool below is a copy of work_sharing's enqueue / resume_job_later / dequeue and of the
-/// worker's loop -- keep them in step. Linux only, see CMakeLists.txt.
+/// The pool below is a copy of work_sharing's hot enqueue / resume_job_later / dequeue path and
+/// of the worker's loop -- keep them in step. work_sharing also keeps a separate cold `waiting`
+/// ring for handled == 0 idle polls, promoted back into the hot queue on a bounded 1 ms deadline
+/// (including while the hot queue stays busy). Linux only, see CMakeLists.txt.
 ///
 ///   queue_model            every scenario passes
 ///   queue_model <mutant>   the scenario the mutant targets fails, with the expected result
@@ -20,7 +22,9 @@ namespace {
     enum class mutant {
         none,
         worker_sleeps_after_requeue, // requeues without notify, then waits for a notify instead of dequeue()
-        outside_enqueue_no_notify    // the outside enqueue pushes and does not wake anybody
+        outside_enqueue_no_notify,   // the outside enqueue pushes and does not wake anybody
+        drop_handoff_notify,         // leaves waiting non-empty with no timer sleeper without notifying
+        drop_promote_notify          // promotes multiple waiting jobs without waking a sleeping sibling
     };
 
     mutant g_mutant = mutant::none;
@@ -172,6 +176,194 @@ namespace {
         }
     };
 
+    // ---- C: waiting_handoff: W1 holds has_wait_sleeper, W2 waits, outside enqueue wakes W1 -----
+    struct wait_pool {
+        rl::mutex lock;
+        rl::condition_variable cv;
+        rl::var<int> jobs[kCapacity];
+        rl::var<int> jhead;
+        rl::var<int> jsize;
+        rl::var<int> waiting[kCapacity];
+        rl::var<int> whead;
+        rl::var<int> wsize;
+        rl::var<bool> has_wait_sleeper;
+        rl::var<bool> timer_ticked;
+        rl::var<int> remaining;
+        rl::var<bool> promoted_pair;
+
+        void reset(int rem) {
+            jhead($) = 0;
+            jsize($) = 0;
+            whead($) = 0;
+            wsize($) = 0;
+            has_wait_sleeper($) = false;
+            timer_ticked($) = false;
+            remaining($) = rem;
+            promoted_pair($) = false;
+        }
+
+        void push_job(int j) {
+            RL_ASSERT(jsize($) < kCapacity);
+            jobs[(jhead($) + jsize($)) % kCapacity]($) = j;
+            jsize($) += 1;
+        }
+
+        int pop_job() {
+            const int j = jobs[jhead($)]($);
+            jhead($) = (jhead($) + 1) % kCapacity;
+            jsize($) -= 1;
+            return j;
+        }
+
+        void push_wait(int j) {
+            RL_ASSERT(wsize($) < kCapacity);
+            waiting[(whead($) + wsize($)) % kCapacity]($) = j;
+            wsize($) += 1;
+        }
+
+        int pop_wait() {
+            const int j = waiting[whead($)]($);
+            whead($) = (whead($) + 1) % kCapacity;
+            wsize($) -= 1;
+            return j;
+        }
+
+        void promote_waiting() {
+            while (wsize($) != 0) {
+                push_job(pop_wait());
+            }
+            promoted_pair($) = true;
+        }
+
+        void finish_one() {
+            lock.lock($);
+            remaining($) -= 1;
+            const bool last = remaining($) == 0;
+            lock.unlock($);
+            if (last) {
+                cv.notify_all($);
+            }
+        }
+    };
+
+    struct waiting_handoff : rl::test_suite<waiting_handoff, 3> {
+        wait_pool p;
+
+        void before() {
+            p.reset(2);
+            p.push_wait(0); // job 0 already in waiting ring
+        }
+
+        void thread(unsigned index) {
+            if (index == 0) {
+                // External enqueue wakes sleeper
+                p.lock.lock($);
+                p.push_job(1);
+                p.lock.unlock($);
+                p.cv.notify_one($);
+                return;
+            }
+            // Two workers: modeled 1-shot timer wake when owning has_wait_sleeper
+            int job = -1;
+            p.lock.lock($);
+            for (;;) {
+                if (p.remaining($) == 0) {
+                    p.lock.unlock($);
+                    return;
+                }
+                if (p.jsize($) != 0) {
+                    job = p.pop_job();
+                    if (p.wsize($) != 0 && !p.has_wait_sleeper($) &&
+                        g_mutant != mutant::drop_handoff_notify) {
+                        p.cv.notify_one($);
+                    }
+                    p.lock.unlock($);
+                    break;
+                }
+                if (p.wsize($) == 0) {
+                    p.cv.wait(p.lock, $);
+                    continue;
+                }
+                if (!p.timer_ticked($) && !p.has_wait_sleeper($)) {
+                    p.has_wait_sleeper($) = true;
+                    // Modeled timer expiration: promote if still empty after yielding
+                    p.lock.unlock($);
+                    rl::yield(1, $);
+                    p.lock.lock($);
+                    p.has_wait_sleeper($) = false;
+                    if (p.jsize($) == 0 && p.wsize($) != 0) {
+                        p.timer_ticked($) = true;
+                        p.promote_waiting();
+                    }
+                    continue;
+                }
+                p.cv.wait(p.lock, $);
+            }
+            (void)job;
+            p.finish_one();
+        }
+
+        void after() {
+            RL_ASSERT(p.remaining($) == 0);
+        }
+    };
+
+    // ---- D: promote_sibling_wake: 2 waiting jobs promoted; job 0 waits for job 1 to start -------
+    struct promote_sibling_wake : rl::test_suite<promote_sibling_wake, 2> {
+        wait_pool p;
+        rl::atomic<bool> started[2];
+
+        void before() {
+            p.reset(2);
+            p.push_wait(0);
+            p.push_wait(1);
+            started[0].store(false, rl::memory_order_relaxed);
+            started[1].store(false, rl::memory_order_relaxed);
+        }
+
+        void thread(unsigned) {
+            int job = -1;
+            p.lock.lock($);
+            for (;;) {
+                if (p.remaining($) == 0) {
+                    p.lock.unlock($);
+                    return;
+                }
+                if (p.jsize($) != 0) {
+                    job = p.pop_job();
+                    p.lock.unlock($);
+                    break;
+                }
+                if (p.wsize($) != 0 && !p.promoted_pair($)) {
+                    p.promote_waiting();
+                    job = p.pop_job();
+                    if (g_mutant != mutant::drop_promote_notify) {
+                        if (p.jsize($) == 1) {
+                            p.cv.notify_one($);
+                        } else if (p.jsize($) >= 2) {
+                            p.cv.notify_all($);
+                        }
+                    }
+                    p.lock.unlock($);
+                    break;
+                }
+                p.cv.wait(p.lock, $);
+            }
+            started[job].store(true, rl::memory_order_release);
+            // Job 0 requires job 1 to run concurrently on the sibling worker.
+            if (job == 0) {
+                while (!started[1].load(rl::memory_order_acquire)) {
+                    rl::yield(1, $);
+                }
+            }
+            p.finish_one();
+        }
+
+        void after() {
+            RL_ASSERT(p.remaining($) == 0);
+        }
+    };
+
     template<class Scenario>
     rl::test_result_e run() {
         rl::test_params p;
@@ -192,6 +384,8 @@ namespace {
 
     rl::test_result_e run_requeue_vs_outside() { return run<requeue_vs_outside>(); }
     rl::test_result_e run_outside_wakes() { return run<outside_wakes>(); }
+    rl::test_result_e run_waiting_handoff() { return run<waiting_handoff>(); }
+    rl::test_result_e run_promote_sibling_wake() { return run<promote_sibling_wake>(); }
 
     struct mutant_case {
         const char* name;
@@ -204,6 +398,8 @@ namespace {
         {"worker_sleeps_after_requeue", mutant::worker_sleeps_after_requeue, run_requeue_vs_outside,
          rl::test_result_deadlock},
         {"outside_enqueue_no_notify", mutant::outside_enqueue_no_notify, run_outside_wakes, rl::test_result_deadlock},
+        {"drop_handoff_notify", mutant::drop_handoff_notify, run_waiting_handoff, rl::test_result_deadlock},
+        {"drop_promote_notify", mutant::drop_promote_notify, run_promote_sibling_wake, rl::test_result_deadlock},
     };
 
 } // namespace
@@ -211,7 +407,9 @@ namespace {
 int main(int argc, char** argv) {
     if (argc < 2) {
         const bool green = run_requeue_vs_outside() == rl::test_result_success &&
-                           run_outside_wakes() == rl::test_result_success;
+                           run_outside_wakes() == rl::test_result_success &&
+                           run_waiting_handoff() == rl::test_result_success &&
+                           run_promote_sibling_wake() == rl::test_result_success;
         std::printf(green ? "queue model: every scenario passes\n" : "queue model: FAILED\n");
         return green ? 0 : 1;
     }

@@ -44,8 +44,8 @@ namespace {
         leave_before_park,         // leaves the guard, then parks: the owner frees the actor under the CAS
         sender_ignores_destroying, // hands out the turn of a dying actor: it is run after the free
         close_forgets_parked,      // close()'s push takes a parked actor's turn and drops it: never settles
-        teardown_after_close       // close() of a parked actor ends the loop after closing the mailbox:
-                                   // another closer's future is ready while it still touches the actor
+        teardown_after_close       // close() of a parked actor calls close_mailbox() before end_loop():
+                                   // violates the ordering invariant even while guard_ prevents UAF
     };
 
     mutant g_mutant = mutant::none;
@@ -364,28 +364,39 @@ namespace {
     // cooperative_actor::close(): the marker queues behind everything sent; a push that takes a
     // parked actor's turn closes at once; a refused marker settles by itself.
     void owner_close(world& w, model_actor* a, message* marker) {
+        if (!protocol::enter(a->g)) {
+            settle(w, marker, cancelled);
+            return;
+        }
         switch (a->box.push_front(marker)) {
             case inbox::push_result::queue_closed:
+                protocol::leave(a->g);
                 settle(w, marker, cancelled);
                 return;
             case inbox::push_result::unblocked_reader:
                 w.take_up_turn(); // ghost: the owner holds it now
                 if (g_mutant == mutant::close_forgets_parked) {
+                    protocol::leave(a->g);
                     return;
                 }
                 protocol::begin_turn(a->inside);
                 if (g_mutant == mutant::teardown_after_close) {
+                    RL_ASSERT(!a->loop_alive($));
                     close_mailbox(w, a);
                     a->loop_alive($) = false;
                     protocol::end_turn(a->inside);
                 } else {
                     a->loop_alive($) = false; // end_loop()
                     protocol::end_turn(a->inside);
+                    // Ordering invariant: even under guard_, close_mailbox() must run after end_loop().
+                    RL_ASSERT(!a->loop_alive($));
                     close_mailbox(w, a); // the last touch: other closers' futures settle here
                 }
                 w.live_turns.fetch_sub(1, rl::memory_order_relaxed); // ghost, the world's: no turn after close
+                protocol::leave(a->g);
                 return;
             case inbox::push_result::success:
+                protocol::leave(a->g);
                 return; // the turn holder reaches it in order
         }
     }
@@ -602,7 +613,7 @@ namespace {
                 owner_close(w, a, &marker[index]);
                 return;
             }
-            // the owner
+            // the owner: wait until both concurrent closers have settled so neither touches a freed actor
             while (w.close_ready.load(rl::memory_order_acquire) != 2) {
                 spin();
             }
@@ -656,7 +667,7 @@ namespace {
          rl::test_result_access_to_freed_memory},
         {"close_forgets_parked", mutant::close_forgets_parked, run_close_then_destroy, rl::test_result_livelock},
         {"teardown_after_close", mutant::teardown_after_close, run_two_closers_then_destroy,
-         rl::test_result_access_to_freed_memory},
+         rl::test_result_user_assert_failed},
     };
 
 } // namespace

@@ -45,7 +45,7 @@ public:
 
     void enqueue_impl(actor_zeta::mailbox::message_ptr msg) {
         auto tmp = std::move(msg);
-        behavior(msg.get());
+        (void)behavior(msg.get());
     }
 
     using dispatch_traits = actor_zeta::dispatch_traits<
@@ -87,6 +87,6 @@ TEST_CASE("actor id match") {
     auto* resource =std::pmr::get_default_resource();
     auto supervisor = std::unique_ptr<dummy_supervisor>(new dummy_supervisor(resource));
     for (auto i = 0; i < 1000; ++i) { //todo: 10000000
-        supervisor->create();
+        (void)supervisor->create();
     }
 }

@@ -237,11 +237,37 @@ namespace actor_zeta { namespace actor {
         // and the future is ready -- at once for a parked actor, which the owner closes itself.
         // Idempotent: every call's future comes out ready, not failed. Once one is ready, no job
         // for this actor exists or can appear: delete is safe while the scheduler runs.
-        unique_future<void> close() {
+        [[nodiscard]] unique_future<void> close() {
             auto* state = detail::allocate_shared_state<void>(resource());
-            auto marker = mailbox::pmr_make_message(resource(), resource(), close_command);
+#ifndef NDEBUG
+            state->target_ = static_cast<const void*>(self());
+#endif
+            mailbox::message_ptr marker;
+#ifdef __cpp_exceptions
+            try {
+                marker = mailbox::pmr_make_message(resource(), resource(), close_command);
+            } catch (...) {
+                using state_t = detail::shared_state<void>;
+                state->~state_t();
+                resource()->deallocate(state, sizeof(state_t), alignof(state_t));
+                throw;
+            }
+#else
+            marker = mailbox::pmr_make_message(resource(), resource(), close_command);
+#endif
             marker->init_close_slot(state);
             unique_future<void> closed(state);
+
+            // Participate in guard_ so delete drains an in-flight close() (including LIFO inbox
+            // draining when two close() calls race on a parked actor).
+            if (!protocol::enter(guard_)) {
+                marker.reset(); // settles state with a value via init_close_slot cleanup
+                return closed;
+            }
+            struct guard_scope {
+                protocol::guard_word& g;
+                ~guard_scope() noexcept { (void)protocol::leave(g); }
+            } scope{guard_};
 
             // In order behind everything sent so far. Refused, the marker settles itself: closed.
             if (mailbox().push_back(std::move(marker)) == detail::enqueue_result::unblocked_reader) {
@@ -276,7 +302,7 @@ namespace actor_zeta { namespace actor {
             size_t moved = 0;
             for (;;) {
                 size_t handled = 0;
-                while (handled < budget) {
+                while (handled + moved < budget) {
                     mailbox::message_ptr msg = mailbox().pop_front();
                     if (!msg) {
                         break;
