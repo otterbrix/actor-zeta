@@ -24,6 +24,8 @@ namespace actor_zeta { namespace scheduler {
         //   neither burn cores nor starve active jobs.
         struct coordinator_data {
             static constexpr auto kWaitPollInterval = std::chrono::milliseconds(1);
+            static_assert(kWaitPollInterval > std::chrono::milliseconds::zero(),
+                          "work_sharing::kWaitPollInterval must be positive");
 
             explicit coordinator_data(std::pmr::memory_resource* res)
                 : jobs(res)

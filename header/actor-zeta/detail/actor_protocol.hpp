@@ -31,6 +31,11 @@ namespace actor_zeta::detail {
         }
     };
 
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
+                  "guard word must be lock-free");
+    static_assert(std::atomic<bool>::is_always_lock_free,
+                  "turn flag must be lock-free");
+
     template<class Atomics = std_atomics>
     struct actor_protocol final {
         using guard_word = typename Atomics::template atomic<std::uint32_t>;
@@ -38,6 +43,9 @@ namespace actor_zeta::detail {
 
         static constexpr std::uint32_t destroying = 1;
         static constexpr std::uint32_t participant = 2;
+
+        static_assert(destroying == 1 && participant == 2 && (destroying & participant) == 0,
+                      "destroying bit and participant step must be disjoint");
 
         // For the checks a caller makes around these functions.
         static void violation(const char* what) {
@@ -48,7 +56,7 @@ namespace actor_zeta::detail {
 
         // Registers, so a destroyer waits for us. false: the actor is being destroyed; we are out
         // again, untouched. Relaxed: nothing is read through a registration.
-        static bool enter(guard_word& g) noexcept {
+        [[nodiscard]] static bool enter(guard_word& g) noexcept {
             if (g.fetch_add(participant, Atomics::relaxed) & destroying) {
                 g.fetch_sub(participant, Atomics::release);
                 return false;
@@ -62,7 +70,7 @@ namespace actor_zeta::detail {
             return g.fetch_sub(participant, Atomics::release) & destroying;
         }
 
-        static bool is_destroying(const guard_word& g) noexcept {
+        [[nodiscard]] static bool is_destroying(const guard_word& g) noexcept {
             return g.load(Atomics::relaxed) & destroying;
         }
 
@@ -89,7 +97,7 @@ namespace actor_zeta::detail {
             }
         }
 
-        static bool drained(const guard_word& g) noexcept {
+        [[nodiscard]] static bool drained(const guard_word& g) noexcept {
             return g.load(Atomics::acquire) < participant;
         }
     };

@@ -20,7 +20,7 @@ namespace actor_zeta {
 
     /// The behavior() coroutine, one per message: cooperative_actor's loop (run()) keeps it as a
     /// local while it is suspended; an actor_mixin that calls behavior() itself owns what it gets.
-    struct behavior_t {
+    struct [[nodiscard]] behavior_t {
         // Awaiting comes from future_awaiter_mixin, as for unique_future; behavior_t is always the chain ROOT.
         struct promise_type : detail::future_awaiter_mixin<promise_type> {
             behavior_t get_return_object() noexcept {
@@ -153,5 +153,14 @@ namespace actor_zeta {
             return root.awaited_continuation_->exchange(nullptr, std::memory_order_acq_rel);
         }
     };
+
+    static_assert(std::is_same_v<
+                      decltype(std::declval<behavior_t::promise_type&>().initial_suspend()),
+                      detail::suspend_never>,
+                  "behavior_t::promise_type::initial_suspend() must return suspend_never");
+    static_assert(std::is_same_v<
+                      decltype(std::declval<behavior_t::promise_type&>().final_suspend()),
+                      detail::suspend_always>,
+                  "behavior_t::promise_type::final_suspend() must return suspend_always");
 
 } // namespace actor_zeta

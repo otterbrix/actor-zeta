@@ -75,6 +75,11 @@ namespace actor_zeta { namespace detail {
             destroyer_t destroyer;
         };
 
+        static_assert(std::is_trivially_copyable_v<objects_t>,
+                      "rtt::objects_t must be trivially copyable");
+        static_assert(std::is_standard_layout_v<objects_t>,
+                      "rtt::objects_t must be standard-layout");
+
         std::pmr::memory_resource* memory_resource_ = nullptr;
 
         std::size_t alloc_size_ = 0;
@@ -266,11 +271,15 @@ namespace actor_zeta { namespace detail {
 
         template<typename T>
         const T& get(std::size_t index) const {
+            static_assert(!std::is_reference_v<T> && !std::is_void_v<T>,
+                          "rtt::get<T>: T must not be a reference or void");
             return get_by_offset<T>(offset(index));
         }
 
         template<typename T>
         T& get(std::size_t index) {
+            static_assert(!std::is_reference_v<T> && !std::is_void_v<T>,
+                          "rtt::get<T>: T must not be a reference or void");
             return get_by_offset<T>(offset(index));
         }
 
@@ -325,6 +334,11 @@ namespace actor_zeta { namespace detail {
             return memory_resource_;
         }
     };
+
+    static_assert(std::is_nothrow_move_constructible_v<rtt>,
+                  "rtt must be nothrow move-constructible");
+    static_assert(std::is_nothrow_move_assignable_v<rtt>,
+                  "rtt must be nothrow move-assignable");
 
     template<std::size_t I, class List>
     auto get(rtt& r) -> typename type_traits::type_list_at_t<List, I> {

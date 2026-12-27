@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstdint>
 
 namespace actor_zeta::detail::state_flags {
@@ -17,5 +18,19 @@ namespace actor_zeta::detail::state_flags {
 
     // Composite masks
     inline constexpr std::uint8_t result_set    = value_set | error_set;
+
+    // Each flag must be a single distinct bit.
+    static_assert(std::has_single_bit(value_set));
+    static_assert(std::has_single_bit(error_set));
+    static_assert(std::has_single_bit(consumed));
+    static_assert(std::has_single_bit(promise_released));
+    static_assert(std::has_single_bit(future_released));
+    static_assert(std::has_single_bit(promise_finalizing));
+    static_assert(std::has_single_bit(cancel_requested));
+    static_assert((value_set | error_set | consumed | promise_released |
+                   future_released | promise_finalizing | cancel_requested) ==
+                  (value_set + error_set + consumed + promise_released +
+                   future_released + promise_finalizing + cancel_requested),
+                  "state_flags bits must be pairwise disjoint");
 
 } // namespace actor_zeta::detail::state_flags

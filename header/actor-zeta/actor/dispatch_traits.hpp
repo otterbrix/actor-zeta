@@ -23,6 +23,12 @@ namespace actor_zeta {
     namespace detail {
 
         template<typename T>
+        concept non_const_lvalue_ref = std::is_lvalue_reference_v<T> && !std::is_const_v<std::remove_reference_t<T>>;
+
+        template<typename... Args>
+        concept has_any_non_const_lvalue_ref = (non_const_lvalue_ref<Args> || ...);
+
+        template<typename T>
         concept const_lvalue_ref = std::is_lvalue_reference_v<T> && std::is_const_v<std::remove_reference_t<T>>;
 
         template<typename... Args>
@@ -47,6 +53,14 @@ namespace actor_zeta {
             };
 
             template<typename ArgsList>
+            struct has_non_const_ref_impl;
+
+            template<typename... Args>
+            struct has_non_const_ref_impl<type_traits::type_list<Args...>> {
+                static constexpr bool value = has_any_non_const_lvalue_ref<Args...>;
+            };
+
+            template<typename ArgsList>
             struct has_rvalue_ref_impl;
 
             template<typename... Args>
@@ -59,15 +73,19 @@ namespace actor_zeta {
         concept type_list_has_const_lvalue_ref = type_list_check::has_const_ref_impl<ArgsList>::value;
 
         template<typename ArgsList>
+        concept type_list_has_non_const_lvalue_ref = type_list_check::has_non_const_ref_impl<ArgsList>::value;
+
+        template<typename ArgsList>
         concept type_list_has_rvalue_ref = type_list_check::has_rvalue_ref_impl<ArgsList>::value;
 
         template<auto MethodPtr>
         struct method_return_type_check {
+            static constexpr bool is_member_fn = std::is_member_function_pointer_v<decltype(MethodPtr)>;
             using trait = type_traits::callable_trait<decltype(MethodPtr)>;
             using result_type = typename trait::result_type;
 
             static constexpr bool returns_unique_future = type_traits::is_unique_future_v<result_type>;
-            static constexpr bool is_valid = returns_unique_future;
+            static constexpr bool is_valid = is_member_fn && returns_unique_future;
         };
 
         template<auto MethodPtr>
@@ -78,9 +96,11 @@ namespace actor_zeta {
 
             static constexpr bool is_coroutine = type_traits::is_unique_future_v<result_type>;
             static constexpr bool has_const_ref = type_list_has_const_lvalue_ref<args_types>;
+            static constexpr bool has_non_const_ref = type_list_has_non_const_lvalue_ref<args_types>;
             static constexpr bool has_rvalue_ref = type_list_has_rvalue_ref<args_types>;
 
             static constexpr bool no_const_ref = !is_coroutine || !has_const_ref;
+            static constexpr bool no_non_const_ref = !is_coroutine || !has_non_const_ref;
             static constexpr bool no_rvalue_ref = !is_coroutine || !has_rvalue_ref;
         };
 
@@ -106,24 +126,51 @@ namespace actor_zeta {
 
     namespace detail {
         template<auto... MethodPtrs>
+        constexpr bool has_duplicate_methods() noexcept {
+            if constexpr (sizeof...(MethodPtrs) < 2) {
+                return false;
+            } else {
+                constexpr auto count_of = []<auto Target>() constexpr {
+                    return (0u + ... + (std::is_same_v<decltype(Target), decltype(MethodPtrs)> ?
+                                        [=]() constexpr {
+                                            if constexpr (std::is_same_v<decltype(Target), decltype(MethodPtrs)>) {
+                                                return Target == MethodPtrs ? 1u : 0u;
+                                            } else {
+                                                return 0u;
+                                            }
+                                        }() : 0u));
+                };
+                return ((count_of.template operator()<MethodPtrs>() > 1u) || ...);
+            }
+        }
+
+        template<auto... MethodPtrs>
         struct dispatch_traits_parser {
             using methods = type_traits::type_list<method_map_entry<MethodPtrs>...>;
 
+            static constexpr bool all_member_fns =
+                (std::is_member_function_pointer_v<decltype(MethodPtrs)> && ...);
             static constexpr bool all_valid =
                 (method_return_type_check<MethodPtrs>::is_valid && ...);
             static constexpr bool all_no_const_ref =
                 (coroutine_parameter_check<MethodPtrs>::no_const_ref && ...);
+            static constexpr bool all_no_non_const_ref =
+                (coroutine_parameter_check<MethodPtrs>::no_non_const_ref && ...);
             static constexpr bool all_no_rvalue_ref =
                 (coroutine_parameter_check<MethodPtrs>::no_rvalue_ref && ...);
+            static constexpr bool no_duplicates = !has_duplicate_methods<MethodPtrs...>();
         };
 
         template<auto First>
         struct dispatch_traits_parser<First> {
             using methods = type_traits::type_list<method_map_entry<First>>;
 
+            static constexpr bool all_member_fns = std::is_member_function_pointer_v<decltype(First)>;
             static constexpr bool all_valid = method_return_type_check<First>::is_valid;
             static constexpr bool all_no_const_ref = coroutine_parameter_check<First>::no_const_ref;
+            static constexpr bool all_no_non_const_ref = coroutine_parameter_check<First>::no_non_const_ref;
             static constexpr bool all_no_rvalue_ref = coroutine_parameter_check<First>::no_rvalue_ref;
+            static constexpr bool no_duplicates = true;
         };
     } // namespace detail
 
@@ -139,6 +186,10 @@ namespace actor_zeta {
         using methods = typename parser::methods;
 
         static_assert(
+            parser::all_member_fns,
+            "dispatch_traits entries must be pointers to member functions (&Actor::method).");
+
+        static_assert(
             parser::all_valid,
             "All actor methods must return unique_future<T>. "
             "Raw void or value returns are not allowed. "
@@ -150,12 +201,21 @@ namespace actor_zeta {
             "After co_await, message is destroyed and const& becomes dangling. Use by-value instead.");
 
         static_assert(
+            parser::all_no_non_const_ref,
+            "Coroutine methods must not have non-const lvalue reference parameters (T&). "
+            "Take parameters by value (T).");
+
+        static_assert(
             parser::all_no_rvalue_ref,
             "Coroutine methods must not have T&& parameters, for any T. Arguments are passed by "
             "value, as results are (unique_future<T> has no reference T): a T&& would refer into "
             "the message body instead of owning the argument. For move-only T, GCC 11.4 also fails "
             "to pass arguments to operator new (docs/GCC_COROUTINE_OPERATOR_NEW_BUG.md). "
             "Take the parameter by value: T, not T&&.");
+
+        static_assert(
+            parser::no_duplicates,
+            "dispatch_traits must not list the same method pointer more than once.");
     };
 
     template<>
@@ -281,6 +341,7 @@ namespace actor_zeta {
     };
 
     template<typename Actor, auto MethodPtr>
+        requires detail::has_dispatch_traits<Actor>
     inline constexpr auto msg_id = mailbox::make_message_id(
         action_id_impl<Actor, MethodPtr, typename Actor::dispatch_traits::methods>::value);
 

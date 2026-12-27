@@ -14,7 +14,7 @@ namespace actor_zeta { namespace pmr {
 
     template<class Target, class... Args>
         requires has_placement<Target>
-    Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
+    [[nodiscard]] Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
         assert(resource);
         auto* buffer = resource->allocate(sizeof(Target), alignof(Target));
 #ifdef __cpp_exceptions
@@ -31,7 +31,7 @@ namespace actor_zeta { namespace pmr {
 
     template<class Target, class... Args>
         requires(!has_placement<Target>)
-    Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
+    [[nodiscard]] Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
         assert(resource);
         auto* buffer = resource->allocate(sizeof(Target), alignof(Target));
 #ifdef __cpp_exceptions

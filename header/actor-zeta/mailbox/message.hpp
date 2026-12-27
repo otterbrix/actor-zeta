@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <memory_resource>
 #include <type_traits>
 
@@ -101,6 +102,8 @@ namespace actor_zeta { namespace mailbox {
     };
 
     static_assert(std::is_move_constructible_v<message>);
+    static_assert(std::is_nothrow_move_constructible_v<message>);
+    static_assert(std::is_nothrow_move_assignable_v<message>);
     static_assert(!std::is_copy_constructible_v<message>);
 
     namespace detail {
@@ -121,6 +124,12 @@ namespace actor_zeta { namespace mailbox {
         };
 
         constexpr std::size_t kFront = align_up(sizeof(BlockHdr), alignof(message));
+
+        static_assert(std::is_standard_layout_v<BlockHdr>, "BlockHdr must be standard-layout");
+        static_assert(std::is_trivially_copyable_v<BlockHdr>, "BlockHdr must be trivially copyable");
+        static_assert(std::has_single_bit(kAllocAlign), "kAllocAlign must be a power of two");
+        static_assert(kFront >= sizeof(BlockHdr), "kFront must cover BlockHdr");
+        static_assert(kFront % alignof(message) == 0, "kFront must align message");
 
         inline BlockHdr* hdr_from_message(void* pmsg) {
             unsigned char* base = static_cast<unsigned char*>(pmsg) - kFront;
@@ -182,6 +191,10 @@ namespace actor_zeta { namespace mailbox {
         constexpr std::size_t front = detail::kFront;
         constexpr std::size_t body_off = detail::align_up(front + sizeof(message), body_al);
         constexpr std::size_t total = body_off + actor_zeta::detail::rtt::body_size<Args...>();
+
+        static_assert(std::has_single_bit(block_align), "block_align must be a power of two");
+        static_assert(body_off >= front + sizeof(message), "body_off must not overlap message");
+        static_assert(body_off % body_al == 0, "body_off must preserve body alignment");
 
         void* raw = resource->allocate(total, block_align);
         unsigned char* base = static_cast<unsigned char*>(raw);

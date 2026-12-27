@@ -34,6 +34,8 @@ namespace actor_zeta::detail {
 
     static_assert(std::atomic<std::uint8_t>::is_always_lock_free,
                   "uint8_t must be lock-free for state flags");
+    static_assert(std::atomic<std::coroutine_handle<>>::is_always_lock_free,
+                  "coroutine_handle<> must be lock-free for continuation handoff");
 
     // Strictly one-way SPSC outcome channel:
     // - Producer (sole writer): value_, error_, exception_, value_set, error_set, promise_released,
@@ -222,5 +224,8 @@ namespace actor_zeta::detail {
             res->deallocate(this, sizeof(shared_state), alignof(shared_state));
         }
     };
+
+    static_assert(sizeof(shared_state<void>) == sizeof(shared_state<char>),
+                  "shared_state<void> must not be larger than shared_state<char>");
 
 } // namespace actor_zeta::detail

@@ -63,7 +63,7 @@ namespace actor_zeta::actor {
         void swap(address_t& other) noexcept;
 
         /// Type-erased enqueue - transfers message ownership
-        std::pair<bool, detail::enqueue_result> enqueue_impl(mailbox::message_ptr msg) const;
+        [[nodiscard]] std::pair<bool, detail::enqueue_result> enqueue_impl(mailbox::message_ptr msg) const;
 
     private:
         address_t() noexcept;
