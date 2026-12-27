@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -81,28 +82,27 @@ namespace actor_zeta { namespace detail {
         std::size_t alloc_size_ = 0;
         std::size_t alloc_align_ = alignof(std::max_align_t);
 
-        void* allocation_ = nullptr;
         char* data_ = nullptr;
 
         objects_t* objects_ = nullptr;
         std::size_t objects_idx_ = 0;
 
         void clear() noexcept {
-            auto tmp = data_;
             // Destroy in reverse order (LIFO)
             for (std::size_t i = objects_idx_; i-- > 0; ) {
-                objects_[i].destroyer(tmp + objects_[i].offset);
+                objects_[i].destroyer(data_ + objects_[i].offset);
             }
 
-            if (allocation_) {
-                memory_resource_->deallocate(allocation_, alloc_size_, alloc_align_);
+            if (data_) {
+                memory_resource_->deallocate(data_, alloc_size_, alloc_align_);
             }
+        }
 
+        void reset_fields() noexcept {
             volume_ = 0;
             objects_idx_ = 0;
             alloc_size_ = 0;
             alloc_align_ = alignof(std::max_align_t);
-            allocation_ = nullptr;
             data_ = nullptr;
             objects_ = nullptr;
             capacity_ = 0;
@@ -154,7 +154,6 @@ namespace actor_zeta { namespace detail {
             : memory_resource_(check_resource(resource))
             , capacity_(0)
             , volume_(0)
-            , allocation_(nullptr)
             , data_(nullptr)
             , objects_(nullptr)
             , objects_idx_(0) {
@@ -174,9 +173,7 @@ namespace actor_zeta { namespace detail {
             capacity_ = sz;
             alloc_size_ = total_size;
             alloc_align_ = max_align;
-            allocation_ = memory_resource_->allocate(total_size, max_align);
-            assert(allocation_);
-            data_ = static_cast<char*>(allocation_);
+            data_ = static_cast<char*>(memory_resource_->allocate(total_size, max_align));
             assert(data_);
             objects_ = static_cast<objects_t*>(static_cast<void*>(data_ + aligned_capacity));
             assert(objects_);
@@ -201,7 +198,6 @@ namespace actor_zeta { namespace detail {
             : memory_resource_(check_resource(resource))
             , capacity_(0)
             , volume_(0)
-            , allocation_(nullptr)
             , data_(nullptr)
             , objects_(nullptr)
             , objects_idx_(0) {
@@ -218,19 +214,11 @@ namespace actor_zeta { namespace detail {
             , volume_(other.volume_)
             , alloc_size_(other.alloc_size_)
             , alloc_align_(other.alloc_align_)
-            , allocation_(other.allocation_)
             , data_(other.data_)
             , objects_(other.objects_)
             , objects_idx_(other.objects_idx_) {
             other.memory_resource_ = nullptr;
-            other.capacity_ = 0;
-            other.volume_ = 0;
-            other.alloc_size_ = 0;
-            other.alloc_align_ = alignof(std::max_align_t);
-            other.allocation_ = nullptr;
-            other.data_ = nullptr;
-            other.objects_ = nullptr;
-            other.objects_idx_ = 0;
+            other.reset_fields();
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::move_ctor_++;
 #endif
@@ -240,31 +228,23 @@ namespace actor_zeta { namespace detail {
             : memory_resource_(check_resource(resource))
             , capacity_(0)
             , volume_(0)
-            , allocation_(nullptr)
             , data_(nullptr)
             , objects_(nullptr)
             , objects_idx_(0) {
-            // Only same-arena move is supported
-            assert(resource == other.memory_resource_ && "Cross-arena RTT migration is not supported");
+            // Only same-arena move is supported (allow moved-from source).
+            assert((resource == other.memory_resource_ || other.memory_resource_ == nullptr)
+                   && "Cross-arena RTT migration is not supported");
 
             capacity_ = other.capacity_;
             volume_ = other.volume_;
             alloc_size_ = other.alloc_size_;
             alloc_align_ = other.alloc_align_;
-            allocation_ = other.allocation_;
             data_ = other.data_;
             objects_ = other.objects_;
             objects_idx_ = other.objects_idx_;
 
             other.memory_resource_ = nullptr;
-            other.capacity_ = 0;
-            other.volume_ = 0;
-            other.alloc_size_ = 0;
-            other.alloc_align_ = alignof(std::max_align_t);
-            other.allocation_ = nullptr;
-            other.data_ = nullptr;
-            other.objects_ = nullptr;
-            other.objects_idx_ = 0;
+            other.reset_fields();
 
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::move_ctor_++;
@@ -292,20 +272,12 @@ namespace actor_zeta { namespace detail {
             volume_ = other.volume_;
             alloc_size_ = other.alloc_size_;
             alloc_align_ = other.alloc_align_;
-            allocation_ = other.allocation_;
             data_ = other.data_;
             objects_ = other.objects_;
             objects_idx_ = other.objects_idx_;
 
             other.memory_resource_ = nullptr;
-            other.capacity_ = 0;
-            other.volume_ = 0;
-            other.alloc_size_ = 0;
-            other.alloc_align_ = alignof(std::max_align_t);
-            other.allocation_ = nullptr;
-            other.data_ = nullptr;
-            other.objects_ = nullptr;
-            other.objects_idx_ = 0;
+            other.reset_fields();
 
 #ifdef __ENABLE_TESTS_MEASUREMENTS__
             rtt_test::move_operator_++;

@@ -105,6 +105,8 @@ namespace actor_zeta {
                       "Actor methods must not return bool. "
                       "Use void or other types - all return results via promise/future.");
 
+        assert(actor != nullptr && "target actor must not be null");
+
         using methods = typename Actor::dispatch_traits::methods;
 
         return runtime_dispatch_helper<Actor, Method, methods>::dispatch(

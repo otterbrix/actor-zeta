@@ -12,7 +12,8 @@ namespace actor_zeta::detail::state_flags {
     inline constexpr std::uint8_t consumed         = 0b0000'0100;  // result has been taken
     inline constexpr std::uint8_t promise_released  = 0b0000'1000;  // promise side released
     inline constexpr std::uint8_t future_released   = 0b0001'0000;  // future side released
-    inline constexpr std::uint8_t promise_finalizing = 0b0010'0000;  // producer in final_suspend (prevents race)
+    inline constexpr std::uint8_t promise_finalizing = 0b0010'0000; // producer in final_suspend (prevents race)
+    inline constexpr std::uint8_t cancel_requested  = 0b0100'0000;  // cooperative consumer->producer cancel flag
 
     // Composite masks
     inline constexpr std::uint8_t result_set    = value_set | error_set;

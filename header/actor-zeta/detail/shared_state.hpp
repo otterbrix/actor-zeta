@@ -35,6 +35,13 @@ namespace actor_zeta::detail {
     static_assert(std::atomic<std::uint8_t>::is_always_lock_free,
                   "uint8_t must be lock-free for state flags");
 
+    // Strictly one-way SPSC outcome channel:
+    // - Producer (sole writer): value_, error_, exception_, value_set, error_set, promise_released,
+    //   promise_finalizing. Single-shot: never writes an outcome after result_set or promise_released.
+    // - Consumer (sole reader/taker): reads outcome, writes consumed, future_released, and
+    //   optional cooperative cancel_requested.
+    // - Cross-actor promise<T> is flag-only and never touches continuation_; only same-actor
+    //   coroutine final_awaiter reads continuation_ for symmetric transfer.
     template<typename T>
     struct shared_state {
         std::pmr::memory_resource* resource_;
@@ -66,7 +73,9 @@ namespace actor_zeta::detail {
         // Producer side; never resumes the continuation. Template because `void&&` is ill-formed otherwise.
         template<typename U = T>
             requires(!std::is_void_v<T>)
-        void set_value(U&& v) noexcept {
+        void set_value(U&& v) noexcept(std::is_nothrow_constructible_v<T, U&&>) {
+            assert((flags_.load(std::memory_order_relaxed) & (state_flags::result_set | state_flags::promise_released)) == 0 &&
+                   "shared_state::set_value() called more than once or after promise_released");
             value_.emplace(std::forward<U>(v));
             flags_.fetch_or(state_flags::value_set, std::memory_order_release);
         }
@@ -74,16 +83,22 @@ namespace actor_zeta::detail {
         void set_value() noexcept
             requires(std::is_void_v<T>)
         {
+            assert((flags_.load(std::memory_order_relaxed) & (state_flags::result_set | state_flags::promise_released)) == 0 &&
+                   "shared_state::set_value() called more than once or after promise_released");
             flags_.fetch_or(state_flags::value_set, std::memory_order_release);
         }
 
         void set_error(std::error_code ec) noexcept {
+            assert((flags_.load(std::memory_order_relaxed) & (state_flags::result_set | state_flags::promise_released)) == 0 &&
+                   "shared_state::set_error() called more than once or after promise_released");
             error_ = ec;
             flags_.fetch_or(state_flags::error_set, std::memory_order_release);
         }
 
 #ifdef __cpp_exceptions
         void set_exception(std::exception_ptr ep) noexcept {
+            assert((flags_.load(std::memory_order_relaxed) & (state_flags::result_set | state_flags::promise_released)) == 0 &&
+                   "shared_state::set_exception() called more than once or after promise_released");
             exception_ = ep;
             error_ = std::make_error_code(std::errc::interrupted);
             flags_.fetch_or(state_flags::error_set, std::memory_order_release);
@@ -97,6 +112,14 @@ namespace actor_zeta::detail {
 #else
         void rethrow_if_exception() const noexcept {}
 #endif
+
+        void request_cancel() noexcept {
+            flags_.fetch_or(state_flags::cancel_requested, std::memory_order_release);
+        }
+
+        [[nodiscard]] bool is_cancelled() const noexcept {
+            return (flags_.load(std::memory_order_acquire) & state_flags::cancel_requested) != 0;
+        }
 
         [[nodiscard]] bool is_ready() const noexcept {
             return flags_.load(std::memory_order_acquire) & state_flags::promise_released;
@@ -125,7 +148,9 @@ namespace actor_zeta::detail {
 
         // I2 -- flags are MONOTONIC (only promise_finalizing is ever cleared): taking SETS
         // consumed, since clearing value_set would fire release_promise()'s repair on a consumed value.
-        decltype(auto) take_value() noexcept {
+        decltype(auto) take_value() noexcept(std::is_void_v<T> || std::is_nothrow_move_constructible_v<T>) {
+            assert((flags_.load(std::memory_order_relaxed) & (state_flags::value_set | state_flags::error_set | state_flags::consumed)) == state_flags::value_set &&
+                   "shared_state::take_value() requires value_set and neither error_set nor consumed");
             flags_.fetch_or(state_flags::consumed, std::memory_order_release);
             return value_.take();
         }

@@ -101,16 +101,17 @@ namespace actor_zeta {
         // Cannot fire (make_message() always installs a slot), but here the assert names the message.
         assert(result_promise.valid() && "dispatch(): message carries no result slot");
         msg->transfer_ownership();   // ~message won't run cleanup anymore
-        auto method_future = invoke_actor_method<Actor, Method, args_type_list, args_size>(self, method, msg);
 
         // The method's outcome, not its value: a co_return of an std::error_code fails the caller's
-        // future with that code. The catch carries a user exception ACROSS actors: without it the
-        // unwind destroys result_promise first, settling the caller with broken_pipe and no
-        // exception. Guarded: under -fno-exceptions there is no catch wrapper and no
-        // promise<T>::exception().
+        // future with that code. The catch carries a user exception ACROSS actors (including throws
+        // while extracting arguments or allocating the method coroutine frame inside
+        // invoke_actor_method): without it the unwind destroys result_promise first, settling the
+        // caller with broken_pipe and no exception. Guarded: under -fno-exceptions there is no
+        // catch wrapper and no promise<T>::exception().
 #ifdef __cpp_exceptions
         try {
 #endif
+            auto method_future = invoke_actor_method<Actor, Method, args_type_list, args_size>(self, method, msg);
             detail::settled<value_type> outcome{std::move(method_future)};
             co_await outcome; // outcome.future is ready now; nothing taken yet
             if (outcome.future.failed()) {

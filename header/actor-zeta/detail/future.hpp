@@ -23,7 +23,6 @@ namespace actor_zeta {
     template<typename T>
     class promise final {
     private:
-        static constexpr bool is_void_type = std::is_void_v<T>;
         using state_type = detail::shared_state<T>;
 
     public:
@@ -63,7 +62,7 @@ namespace actor_zeta {
 
         template<typename U>
             requires(!std::is_void_v<T> && std::is_constructible_v<T, U&&>)
-        void set_value(U&& value) noexcept {
+        void set_value(U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>) {
             assert(state_ && "set_value() on moved-from promise");
             state_->set_value(std::forward<U>(value));
             settle();
@@ -96,6 +95,10 @@ namespace actor_zeta {
         }
 #endif
 
+        [[nodiscard]] bool is_cancelled() const noexcept {
+            return state_ && state_->is_cancelled();
+        }
+
         [[nodiscard]] bool valid() const noexcept {
             return state_ != nullptr;
         }
@@ -113,19 +116,11 @@ namespace actor_zeta {
             }
         }
 
-        // The producer's exit. The continuation is NOT taken or resumed here -- the
-        // consumer's loop does that on its next step, on its own thread. promise_finalizing
-        // BEFORE release_promise(), or a concurrent release_future() deallocates under us.
+        // The producer's exit (flag-only, strictly one-way). promise<T> never touches
+        // continuation_ or the coroutine frame, so it needs no promise_finalizing RMW pair.
         void settle() noexcept {
             assert(state_ && "settle() without a state");
-
-            state_->flags_.fetch_or(detail::state_flags::promise_finalizing, std::memory_order_release);
-
-            // true means release_promise() deallocated -- no second call.
-            if (!state_->release_promise()) {
-                [[maybe_unused]] const bool state_still_alive = state_->try_complete_finalize();
-            }
-
+            [[maybe_unused]] const bool freed = state_->release_promise();
             state_ = nullptr;
         }
 
@@ -204,6 +199,10 @@ namespace actor_zeta {
             return state_ && state_->is_ready();
         }
 
+        [[nodiscard]] bool is_cancelled() const noexcept {
+            return state_ && state_->is_cancelled();
+        }
+
         [[nodiscard]] bool valid() const noexcept {
             return state_ != nullptr;
         }
@@ -215,6 +214,13 @@ namespace actor_zeta {
 
         [[nodiscard]] std::error_code error() const noexcept {
             return state_ ? state_->get_error() : std::error_code{};
+        }
+
+        // Cooperative cancellation hint for the producer (flag-only, 0 extra bytes).
+        void request_cancel() noexcept {
+            if (state_) {
+                state_->request_cancel();
+            }
         }
 
         void detach() noexcept {
@@ -396,10 +402,6 @@ namespace actor_zeta {
                 }
             }
 
-            static std::pmr::memory_resource* extract_resource_from_args() noexcept {
-                return nullptr;
-            }
-
             template<typename First, typename... Rest>
             static std::pmr::memory_resource* extract_resource_from_args(First&& first, Rest&&... rest) noexcept {
                 auto res = extract_resource_impl(std::forward<First>(first));
@@ -442,11 +444,11 @@ namespace actor_zeta {
         struct promise_type_non_void : promise_type_base<PromiseDerived> {
             using promise_type_base<PromiseDerived>::promise_type_base;
 
-            void return_value(T&& value) noexcept {
+            void return_value(T&& value) noexcept(std::is_nothrow_move_constructible_v<T>) {
                 this->state_->set_value(std::forward<T>(value));
             }
 
-            void return_value(const T& value) noexcept {
+            void return_value(const T& value) noexcept(std::is_nothrow_copy_constructible_v<T>) {
                 this->state_->set_value(value);
             }
 

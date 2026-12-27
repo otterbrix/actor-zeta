@@ -128,7 +128,7 @@ namespace actor_zeta { namespace detail {
             has_value_ = true;
         }
 
-        [[nodiscard]] T take() noexcept {
+        [[nodiscard]] T take() noexcept(std::is_nothrow_move_constructible_v<T>) {
             assert(!was_moved_from_ && "take() on moved-from storage!");
             if (!has_value_) {
                 refuse_valueless_extraction("take()");

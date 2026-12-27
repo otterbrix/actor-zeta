@@ -47,7 +47,6 @@ namespace actor_zeta { namespace mailbox {
         void set_command(message_id id) noexcept { command_ = id; }
 
         auto body() -> actor_zeta::detail::rtt&;
-        operator bool();
         void swap(message& other) noexcept;
         bool is_high_priority() const;
 
@@ -85,7 +84,7 @@ namespace actor_zeta { namespace mailbox {
 
         // After this call ~message() will NOT run cleanup_fn_ (the dispatch coroutine owns it).
         void transfer_ownership() noexcept {
-            ownership_transferred_ = true;
+            cleanup_fn_ = nullptr;
         }
 
         [[nodiscard]] bool has_result_slot() const noexcept {
@@ -98,7 +97,6 @@ namespace actor_zeta { namespace mailbox {
 
         void* result_slot_ = nullptr;
         void (*cleanup_fn_)(void*) = nullptr;
-        bool ownership_transferred_ = false;
     };
 
     static_assert(std::is_move_constructible_v<message>);
