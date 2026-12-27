@@ -43,9 +43,9 @@ namespace {
         park_ignores_cache,        // parks with messages still cached: they are stranded
         leave_before_park,         // leaves the guard, then parks: the owner frees the actor under the CAS
         sender_ignores_destroying, // hands out the turn of a dying actor: it is run after the free
-        close_forgets_parked       // close()'s push takes a parked actor's turn and drops it: never settles
-        // Note: the former teardown_after_close mutant is no longer reachable as a UAF
-        // because owner_close() now holds guard_ across end_loop() and close_mailbox().
+        close_forgets_parked,      // close()'s push takes a parked actor's turn and drops it: never settles
+        teardown_after_close       // close() of a parked actor calls close_mailbox() before end_loop():
+                                   // violates the ordering invariant even while guard_ prevents UAF
     };
 
     mutant g_mutant = mutant::none;
@@ -380,9 +380,18 @@ namespace {
                     return;
                 }
                 protocol::begin_turn(a->inside);
-                a->loop_alive($) = false; // end_loop()
-                protocol::end_turn(a->inside);
-                close_mailbox(w, a); // the last touch: other closers' futures settle here
+                if (g_mutant == mutant::teardown_after_close) {
+                    RL_ASSERT(!a->loop_alive($));
+                    close_mailbox(w, a);
+                    a->loop_alive($) = false;
+                    protocol::end_turn(a->inside);
+                } else {
+                    a->loop_alive($) = false; // end_loop()
+                    protocol::end_turn(a->inside);
+                    // Ordering invariant: even under guard_, close_mailbox() must run after end_loop().
+                    RL_ASSERT(!a->loop_alive($));
+                    close_mailbox(w, a); // the last touch: other closers' futures settle here
+                }
                 w.live_turns.fetch_sub(1, rl::memory_order_relaxed); // ghost, the world's: no turn after close
                 protocol::leave(a->g);
                 return;
@@ -657,6 +666,8 @@ namespace {
         {"sender_ignores_destroying", mutant::sender_ignores_destroying, run_destroy_during_send,
          rl::test_result_access_to_freed_memory},
         {"close_forgets_parked", mutant::close_forgets_parked, run_close_then_destroy, rl::test_result_livelock},
+        {"teardown_after_close", mutant::teardown_after_close, run_two_closers_then_destroy,
+         rl::test_result_user_assert_failed},
     };
 
 } // namespace
