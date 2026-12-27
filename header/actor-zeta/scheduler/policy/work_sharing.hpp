@@ -91,6 +91,7 @@ namespace actor_zeta { namespace scheduler {
             job_ring jobs;
             job_ring waiting;
             std::chrono::steady_clock::time_point last_promote;
+            bool has_wait_sleeper = false;
             std::mutex lock;
             std::condition_variable cv;
         };
@@ -164,7 +165,13 @@ namespace actor_zeta { namespace scheduler {
                     promote_waiting_locked(data, now);
                     continue;
                 }
-                data.cv.wait_until(guard, deadline, [&] { return !data.jobs.empty() || data.waiting.empty(); });
+                if (!data.has_wait_sleeper) {
+                    data.has_wait_sleeper = true;
+                    data.cv.wait_until(guard, deadline, [&] { return !data.jobs.empty() || data.waiting.empty(); });
+                    data.has_wait_sleeper = false;
+                } else {
+                    data.cv.wait(guard, [&] { return !data.jobs.empty() || data.waiting.empty() || !data.has_wait_sleeper; });
+                }
             }
         }
 

@@ -209,7 +209,7 @@ TEST_CASE("scheduler_t lifecycle guards handle stop before start, double stop, a
     normal.stop();
 }
 
-TEST_CASE("address_t move-assign clears source and swap is noexcept") {
+TEST_CASE("address_t swap is noexcept and move assignment swaps") {
     static_assert(noexcept(std::declval<actor::address_t&>().swap(std::declval<actor::address_t&>())));
     auto* res = std::pmr::get_default_resource();
     auto actor = spawn<error_code_value_actor>(res);

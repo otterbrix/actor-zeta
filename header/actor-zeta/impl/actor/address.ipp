@@ -6,7 +6,6 @@
 // clang-format on
 
 #include <memory>
-#include <utility>
 
 namespace actor_zeta { namespace actor {
 
@@ -43,9 +42,7 @@ namespace actor_zeta { namespace actor {
 
     address_t& address_t::operator=(address_t&& other) noexcept {
         if (this != &other) {
-            resource_ = std::exchange(other.resource_, nullptr);
-            ptr_ = std::exchange(other.ptr_, nullptr);
-            enqueue_fn_ = std::exchange(other.enqueue_fn_, nullptr);
+            swap(other);
         }
         return *this;
     }
