@@ -68,7 +68,14 @@ namespace actor_zeta::detail {
         shared_state(shared_state&&) = delete;
         shared_state& operator=(shared_state&&) = delete;
 
-        ~shared_state() noexcept = default;
+        ~shared_state() noexcept {
+            if constexpr (!std::is_void_v<T>) {
+                const auto bits = flags_.load(std::memory_order_relaxed);
+                if ((bits & (state_flags::value_set | state_flags::consumed)) == state_flags::value_set) {
+                    value_.destroy();
+                }
+            }
+        }
 
         // Producer side; never resumes the continuation. Template because `void&&` is ill-formed otherwise.
         template<typename U = T>

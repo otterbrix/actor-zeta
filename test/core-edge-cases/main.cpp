@@ -177,7 +177,40 @@ TEST_CASE("message(resource) initializes command_ to zero") {
     auto* res = std::pmr::get_default_resource();
     mailbox::message msg(res);
     REQUIRE(msg.command() == 0);
-    static_assert(sizeof(mailbox::message) <= 96);
+    static_assert(sizeof(mailbox::message) <= 80);
+}
+
+TEST_CASE("make_message fuses BlockHdr + message + rtt into one allocation (2 total)") {
+    struct counting_resource final : std::pmr::memory_resource {
+        std::size_t allocs = 0;
+        std::size_t deallocs = 0;
+        std::size_t alloc_bytes = 0;
+        std::size_t dealloc_bytes = 0;
+
+        void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+            ++allocs;
+            alloc_bytes += bytes;
+            return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        }
+        void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+            ++deallocs;
+            dealloc_bytes += bytes;
+            std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+        }
+        bool do_is_equal(const std::pmr::memory_resource& o) const noexcept override { return this == &o; }
+    } res;
+
+    {
+        auto [msg, fut] = detail::make_message<int>(&res, mailbox::make_message_id(1), over_aligned_payload{11, 22}, int{7});
+        REQUIRE(res.allocs == 2); // 1 shared_state + 1 fused BlockHdr+message+rtt
+        auto& p = msg->body().get<over_aligned_payload>(0);
+        REQUIRE((reinterpret_cast<std::uintptr_t>(&p) % alignof(over_aligned_payload)) == 0);
+        REQUIRE(p.a == 11);
+        REQUIRE(p.b == 22);
+        REQUIRE(msg->body().get<int>(1) == 7);
+    }
+    REQUIRE(res.allocs == res.deallocs);
+    REQUIRE(res.alloc_bytes == res.dealloc_bytes);
 }
 
 TEST_CASE("unique_future<std::error_code> returns error_code as value") {

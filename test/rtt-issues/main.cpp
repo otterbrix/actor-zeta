@@ -327,15 +327,6 @@ TEST_CASE("Verify alignment calculation with getSize") {
         constexpr size_t sz = actor_zeta::detail::getSize<0, char, double, char>();
         REQUIRE(sz >= sizeof(char) + sizeof(double) + sizeof(char));
     }
-
-    SECTION("Actual rtt capacity matches getSize") {
-        auto* resource = std::pmr::get_default_resource();
-
-        rtt r(resource, char('a'), double(3.14), char('z'));
-
-        constexpr size_t expected = actor_zeta::detail::getSize<0, char, double, char>();
-        REQUIRE(r.capacity() == expected);
-    }
 }
 
 TEST_CASE("Issue #4: force_align behavior") {
@@ -371,8 +362,6 @@ TEST_CASE("Move semantics correctness") {
         REQUIRE(source.size() == 0);
         REQUIRE(source.empty());
         REQUIRE(source.memory_resource() == nullptr);
-        REQUIRE(source.capacity() == 0);
-        REQUIRE(source.volume() == 0);
 
         REQUIRE(dest.size() == 3);
         REQUIRE(dest.get<int>(0) == 1);
@@ -649,13 +638,9 @@ TEST_CASE("Issue #17: Public methods should be noexcept") {
     SECTION("size() noexcept verification") {
         static_assert(noexcept(r.memory_resource()), "memory_resource() should be noexcept");
         static_assert(noexcept(r.size()), "size() should be noexcept");
-        static_assert(noexcept(r.volume()), "volume() should be noexcept");
-        static_assert(noexcept(r.capacity()), "capacity() should be noexcept");
         static_assert(noexcept(r.empty()), "empty() should be noexcept");
 
         REQUIRE(r.size() == 3);
-        REQUIRE(r.volume() > 0);
-        REQUIRE(r.capacity() > 0);
         REQUIRE(!r.empty());
     }
 
@@ -663,8 +648,6 @@ TEST_CASE("Issue #17: Public methods should be noexcept") {
         const rtt& cr = r;
 
         REQUIRE(cr.size() == 3);
-        REQUIRE(cr.volume() > 0);
-        REQUIRE(cr.capacity() > 0);
         REQUIRE(!cr.empty());
         REQUIRE(cr.memory_resource() == resource);
     }
@@ -734,8 +717,8 @@ TEST_CASE("Regression: Basic rtt functionality") {
         rtt r(resource);
         REQUIRE(r.empty());
         REQUIRE(r.size() == 0);
-        REQUIRE(r.capacity() == 0);
-        REQUIRE(r.volume() == 0);
+        REQUIRE(r.size() == 0);
+        REQUIRE(r.empty());
     }
 
     SECTION("Single element") {

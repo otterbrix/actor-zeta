@@ -47,6 +47,7 @@ namespace actor_zeta { namespace mailbox {
         void set_command(message_id id) noexcept { command_ = id; }
 
         auto body() -> actor_zeta::detail::rtt&;
+        auto body_uninitialized() noexcept -> actor_zeta::detail::rtt& { return body_; }
         void swap(message& other) noexcept;
         bool is_high_priority() const;
 
@@ -116,6 +117,7 @@ namespace actor_zeta { namespace mailbox {
         struct BlockHdr {
             std::pmr::memory_resource* r;
             std::size_t total;
+            std::size_t align;
         };
 
         constexpr std::size_t kFront = align_up(sizeof(BlockHdr), alignof(message));
@@ -137,7 +139,7 @@ namespace actor_zeta { namespace mailbox {
             return;
         detail::BlockHdr* hdr = detail::hdr_from_message(p);
         p->~message();
-        hdr->r->deallocate(detail::base_from_message(p), hdr->total, detail::kAllocAlign);
+        hdr->r->deallocate(detail::base_from_message(p), hdr->total, hdr->align);
     }
 
     static_assert(std::is_empty_v<message_deleter>, "EBO expected");
@@ -154,6 +156,7 @@ namespace actor_zeta { namespace mailbox {
         detail::BlockHdr* hdr = reinterpret_cast<detail::BlockHdr*>(base);
         hdr->r = resource;
         hdr->total = total;
+        hdr->align = detail::kAllocAlign;
 
         void* msg_place = base + front;
         message* msg = nullptr;
@@ -166,6 +169,40 @@ namespace actor_zeta { namespace mailbox {
         }
 #else
         msg = new (msg_place) message(std::forward<Args>(args)...);
+#endif
+
+        return message_ptr(msg, message_deleter{});
+    }
+
+    // Allocates BlockHdr + message + rtt payload in one single PMR block (no separate rtt alloc).
+    template<class... Args>
+    message_ptr pmr_make_message_with_body(std::pmr::memory_resource* resource, message_id cmd, Args&&... args) {
+        constexpr std::size_t body_al = actor_zeta::detail::rtt::body_align<Args...>();
+        constexpr std::size_t block_align = detail::kAllocAlign < body_al ? body_al : detail::kAllocAlign;
+        constexpr std::size_t front = detail::kFront;
+        constexpr std::size_t body_off = detail::align_up(front + sizeof(message), body_al);
+        constexpr std::size_t total = body_off + actor_zeta::detail::rtt::body_size<Args...>();
+
+        void* raw = resource->allocate(total, block_align);
+        unsigned char* base = static_cast<unsigned char*>(raw);
+
+        detail::BlockHdr* hdr = reinterpret_cast<detail::BlockHdr*>(base);
+        hdr->r = resource;
+        hdr->total = total;
+        hdr->align = block_align;
+
+        void* msg_place = base + front;
+        message* msg = new (msg_place) message(resource, cmd);
+#ifdef __cpp_exceptions
+        try {
+            msg->body_uninitialized().construct_in_place(base + body_off, std::forward<Args>(args)...);
+        } catch (...) {
+            msg->~message();
+            resource->deallocate(raw, total, block_align);
+            throw;
+        }
+#else
+        msg->body_uninitialized().construct_in_place(base + body_off, std::forward<Args>(args)...);
 #endif
 
         return message_ptr(msg, message_deleter{});

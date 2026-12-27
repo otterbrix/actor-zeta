@@ -99,9 +99,9 @@ namespace actor_zeta::detail {
                 msg = mailbox::pmr_make_message(resource, resource,
                                                 to_message_id(std::forward<Name>(name)));
             } else {
-                msg = mailbox::pmr_make_message(resource, resource,
-                                                to_message_id(std::forward<Name>(name)),
-                                                rtt(resource, std::forward<Args>(args)...));
+                msg = mailbox::pmr_make_message_with_body(resource,
+                                                          to_message_id(std::forward<Name>(name)),
+                                                          std::forward<Args>(args)...);
             }
         } catch (...) {
             using state_t = shared_state<R>;
@@ -114,9 +114,9 @@ namespace actor_zeta::detail {
             msg = mailbox::pmr_make_message(resource, resource,
                                             to_message_id(std::forward<Name>(name)));
         } else {
-            msg = mailbox::pmr_make_message(resource, resource,
-                                            to_message_id(std::forward<Name>(name)),
-                                            rtt(resource, std::forward<Args>(args)...));
+            msg = mailbox::pmr_make_message_with_body(resource,
+                                                      to_message_id(std::forward<Name>(name)),
+                                                      std::forward<Args>(args)...);
         }
 #endif
         msg->template init_future_slot<R>(state);
