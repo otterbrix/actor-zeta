@@ -23,8 +23,10 @@ namespace actor_zeta { namespace detail {
                       "lifo_inbox<T>: T must inherit from T::node_type");
         static_assert(std::is_default_constructible_v<Deleter>,
                       "lifo_inbox<T, Deleter>: Deleter must be default-constructible");
-        static_assert(std::is_nothrow_invocable_v<Deleter&, T*>,
-                      "lifo_inbox<T, Deleter>: Deleter(T*) must be noexcept");
+        static_assert(std::is_invocable_v<Deleter&, T*>,
+                      "lifo_inbox<T, Deleter>: Deleter must be invocable with T*");
+        static_assert(!declared_deleter<T>::present || std::is_nothrow_invocable_v<Deleter&, T*>,
+                      "lifo_inbox<T, Deleter>: custom Deleter(T*) must be noexcept");
 
     public:
         using value_type = T;
