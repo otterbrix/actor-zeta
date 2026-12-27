@@ -125,23 +125,28 @@ namespace actor_zeta {
     } // namespace detail
 
     namespace detail {
+        template<auto Target, auto Candidate>
+        constexpr bool same_method_ptr() noexcept {
+            if constexpr (std::is_same_v<decltype(Target), decltype(Candidate)>) {
+                return Target == Candidate;
+            } else {
+                return false;
+            }
+        }
+
+        template<auto... MethodPtrs>
+        struct has_duplicate_methods_impl : std::false_type {};
+
+        template<auto First, auto... Rest>
+        struct has_duplicate_methods_impl<First, Rest...> {
+            static constexpr bool value =
+                (same_method_ptr<First, Rest>() || ...) ||
+                has_duplicate_methods_impl<Rest...>::value;
+        };
+
         template<auto... MethodPtrs>
         constexpr bool has_duplicate_methods() noexcept {
-            if constexpr (sizeof...(MethodPtrs) < 2) {
-                return false;
-            } else {
-                constexpr auto count_of = []<auto Target>() constexpr {
-                    return (0u + ... + (std::is_same_v<decltype(Target), decltype(MethodPtrs)> ?
-                                        [=]() constexpr {
-                                            if constexpr (std::is_same_v<decltype(Target), decltype(MethodPtrs)>) {
-                                                return Target == MethodPtrs ? 1u : 0u;
-                                            } else {
-                                                return 0u;
-                                            }
-                                        }() : 0u));
-                };
-                return ((count_of.template operator()<MethodPtrs>() > 1u) || ...);
-            }
+            return has_duplicate_methods_impl<MethodPtrs...>::value;
         }
 
         template<auto... MethodPtrs>
