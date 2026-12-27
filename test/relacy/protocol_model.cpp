@@ -364,13 +364,19 @@ namespace {
     // cooperative_actor::close(): the marker queues behind everything sent; a push that takes a
     // parked actor's turn closes at once; a refused marker settles by itself.
     void owner_close(world& w, model_actor* a, message* marker) {
+        if (!protocol::enter(a->g)) {
+            settle(w, marker, cancelled);
+            return;
+        }
         switch (a->box.push_front(marker)) {
             case inbox::push_result::queue_closed:
+                protocol::leave(a->g);
                 settle(w, marker, cancelled);
                 return;
             case inbox::push_result::unblocked_reader:
                 w.take_up_turn(); // ghost: the owner holds it now
                 if (g_mutant == mutant::close_forgets_parked) {
+                    protocol::leave(a->g);
                     return;
                 }
                 protocol::begin_turn(a->inside);
@@ -384,8 +390,10 @@ namespace {
                     close_mailbox(w, a); // the last touch: other closers' futures settle here
                 }
                 w.live_turns.fetch_sub(1, rl::memory_order_relaxed); // ghost, the world's: no turn after close
+                protocol::leave(a->g);
                 return;
             case inbox::push_result::success:
+                protocol::leave(a->g);
                 return; // the turn holder reaches it in order
         }
     }
@@ -602,8 +610,8 @@ namespace {
                 owner_close(w, a, &marker[index]);
                 return;
             }
-            // the owner
-            while (w.close_ready.load(rl::memory_order_acquire) != 2) {
+            // the owner: delete is safe once the first close() future is ready
+            while (w.close_ready.load(rl::memory_order_acquire) < 1) {
                 spin();
             }
             destroy(w, a);
