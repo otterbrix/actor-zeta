@@ -287,7 +287,7 @@ namespace actor_zeta { namespace actor {
             size_t moved = 0;
             for (;;) {
                 size_t handled = 0;
-                while (handled < budget) {
+                while (handled + moved < budget) {
                     mailbox::message_ptr msg = mailbox().pop_front();
                     if (!msg) {
                         break;

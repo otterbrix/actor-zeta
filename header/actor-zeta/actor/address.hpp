@@ -60,7 +60,7 @@ namespace actor_zeta::actor {
         std::pmr::memory_resource* resource() const noexcept;
         operator bool() const noexcept;
         auto operator!() const noexcept -> bool;
-        void swap(address_t& other);
+        void swap(address_t& other) noexcept;
 
         /// Type-erased enqueue - transfers message ownership
         std::pair<bool, detail::enqueue_result> enqueue_impl(mailbox::message_ptr msg) const;
