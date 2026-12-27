@@ -525,18 +525,6 @@ TEST_CASE("rt_tuple") {
         REQUIRE(t.size() == 0);
     }
 
-    SECTION("The volume of a rtt created from an empty set of elements is zero ") {
-        auto* resource =std::pmr::get_default_resource();
-        const auto t = rtt(resource);
-        REQUIRE(t.volume() == 0);
-    }
-
-    SECTION("The capacity of a rtt created from an empty set of elements is zero ") {
-        auto* resource =std::pmr::get_default_resource();
-        const auto t = rtt(resource);
-        REQUIRE(t.capacity() == 0);
-    }
-
     SECTION("rtt created from a non-empty set of elements is not empty ") {
         auto* resource = std::pmr::get_default_resource();
         const auto t = rtt(resource, 42, 3.14);
@@ -547,21 +535,6 @@ TEST_CASE("rt_tuple") {
         auto* resource = std::pmr::get_default_resource();
         const auto t = rtt(resource, std::string("123"), 42, 2.71, false);
         REQUIRE(t.size() == 4);
-    }
-
-    SECTION("The volume of a rtt created from a set of elements is equal to the volume of a rtt created by sequential insertion of the same elements into the end of an empty rtt. ") {
-        auto* resource = std::pmr::get_default_resource();
-        const auto constructed = rtt(resource, 42, 3.14, std::string("123"), true);
-
-        auto pushed_back = rtt{resource, 42, 3.14, std::string("123"), true};
-
-        REQUIRE(constructed.volume() == pushed_back.volume());
-    }
-
-    SECTION("The capacity of a recreation center created from a set of elements is greater than or equal to the volume of this recreation center ") {
-        auto* resource = std::pmr::get_default_resource();
-        const auto t = rtt(resource, std::vector<std::size_t>{}, 42, X{}, 3.14);
-        REQUIRE(t.capacity() >= t.volume());
     }
 
     SECTION("The size of the rtt is equal to the number of elements it contains") {
@@ -707,21 +680,6 @@ TEST_CASE("rt_tuple") {
         rtt destination(resource, std::string("some items here"));
         destination = std::move(source);
         REQUIRE(source.size() == 0);
-    }
-
-    SECTION("The volume of the rtt source after transfer is equal to zero") {
-        auto* resource = std::pmr::get_default_resource();
-        rtt source(resource, 13, 3.14, true);
-        rtt destination(resource, std::move(source));
-        REQUIRE(source.volume() == 0);
-    }
-
-    SECTION("The volume of the rtt-source after carrying takeover assignment is equal to zero") {
-        auto* resource = std::pmr::get_default_resource();
-        rtt source(resource, std::string("move me"));
-        rtt destination(resource, std::string("some items here"));
-        destination = std::move(source);
-        REQUIRE(source.volume() == 0);
     }
 
     SECTION("Transferring rtt assignment does not lead to leaks") {

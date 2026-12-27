@@ -30,6 +30,8 @@ namespace actor_zeta { namespace detail {
         std::is_trivially_move_constructible_v<T> &&
         std::is_trivially_destructible_v<T>;
 
+    // Outcome presence is tracked by shared_state::flags_ (value_set && !consumed),
+    // saving 8 bytes on every 8-byte-aligned shared_state<T>.
     template<typename T>
     struct result_storage {
         union storage_t {
@@ -40,102 +42,29 @@ namespace actor_zeta { namespace detail {
             ~storage_t() {}
         } storage_;
 
-        bool has_value_ = false;
-
-#ifndef NDEBUG
-        bool was_moved_from_ = false;
-#endif
-
         result_storage() noexcept = default;
-
         explicit result_storage(std::pmr::memory_resource*) noexcept
-            : storage_()
-            , has_value_(false)
-#ifndef NDEBUG
-            , was_moved_from_(false)
-#endif
-        {
-        }
+            : storage_() {}
 
-        ~result_storage() noexcept {
-            if (has_value_) {
-                storage_.value_.~T();
-                has_value_ = false;
-            }
-        }
+        ~result_storage() noexcept = default;
 
         result_storage(const result_storage&) = delete;
         result_storage& operator=(const result_storage&) = delete;
-
-        result_storage(result_storage&& other) noexcept
-            : has_value_(false)
-#ifndef NDEBUG
-            , was_moved_from_(false)
-#endif
-        {
-            assert(!other.was_moved_from_ && "Move from already moved-from storage!");
-
-            if (other.has_value_) {
-                if constexpr (is_trivially_move_constructible_and_destructible_v<T>) {
-                    std::memmove(&storage_.value_, &other.storage_.value_, sizeof(T));
-                } else {
-                    new (&storage_.value_) T(std::move(other.storage_.value_));
-                    other.storage_.value_.~T();
-                }
-                has_value_ = true;
-                other.has_value_ = false;
-#ifndef NDEBUG
-                other.was_moved_from_ = true;
-#endif
-            }
-        }
-
-        result_storage& operator=(result_storage&& other) noexcept {
-            assert(!was_moved_from_ && "Assignment to moved-from storage!");
-            assert(!other.was_moved_from_ && "Move from already moved-from storage!");
-
-            if (this != &other) {
-                if (has_value_) {
-                    if constexpr (!is_trivially_move_constructible_and_destructible_v<T>) {
-                        storage_.value_.~T();
-                    }
-                    has_value_ = false;
-                }
-
-                if (other.has_value_) {
-                    if constexpr (is_trivially_move_constructible_and_destructible_v<T>) {
-                        std::memmove(&storage_.value_, &other.storage_.value_, sizeof(T));
-                    } else {
-                        new (&storage_.value_) T(std::move(other.storage_.value_));
-                        other.storage_.value_.~T();
-                    }
-                    has_value_ = true;
-                    other.has_value_ = false;
-#ifndef NDEBUG
-                    other.was_moved_from_ = true;
-#endif
-                }
-            }
-            return *this;
-        }
+        result_storage(result_storage&&) = delete;
+        result_storage& operator=(result_storage&&) = delete;
 
         template<typename... Args>
         void emplace(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>) {
-            assert(!was_moved_from_ && "emplace() on moved-from storage!");
-            assert(!has_value_ && "Double emplace() - value already set!");
-
             new (&storage_.value_) T(std::forward<Args>(args)...);
-            has_value_ = true;
         }
 
-        [[nodiscard]] T take() noexcept {
-            assert(!was_moved_from_ && "take() on moved-from storage!");
-            if (!has_value_) {
-                refuse_valueless_extraction("take()");
+        void destroy() noexcept {
+            if constexpr (!std::is_trivially_destructible_v<T>) {
+                storage_.value_.~T();
             }
+        }
 
-            has_value_ = false;
-
+        [[nodiscard]] T take() noexcept(std::is_nothrow_move_constructible_v<T>) {
             if constexpr (is_trivially_move_constructible_and_destructible_v<T>) {
                 return storage_.value_;
             } else {
@@ -146,21 +75,12 @@ namespace actor_zeta { namespace detail {
         }
 
         [[nodiscard]] T& get() noexcept {
-            assert(!was_moved_from_ && "get() on moved-from storage!");
-            if (!has_value_) {
-                refuse_valueless_extraction("get()");
-            }
             return storage_.value_;
         }
 
         [[nodiscard]] const T& get() const noexcept {
-            assert(!was_moved_from_ && "get() on moved-from storage!");
-            if (!has_value_) {
-                refuse_valueless_extraction("get()");
-            }
             return storage_.value_;
         }
-
     };
 
     // Nothing to store, but the same shape as result_storage<T>: shared_state<T> is

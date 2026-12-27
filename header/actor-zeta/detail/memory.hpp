@@ -14,20 +14,36 @@ namespace actor_zeta { namespace pmr {
 
     template<class Target, class... Args>
         requires has_placement<Target>
-    Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
+    [[nodiscard]] Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
         assert(resource);
         auto* buffer = resource->allocate(sizeof(Target), alignof(Target));
-        auto* target_ptr = new (buffer, Target::placement) Target(std::forward<Args>(args)...);
-        return target_ptr;
+#ifdef __cpp_exceptions
+        try {
+            return new (buffer, Target::placement) Target(std::forward<Args>(args)...);
+        } catch (...) {
+            resource->deallocate(buffer, sizeof(Target), alignof(Target));
+            throw;
+        }
+#else
+        return new (buffer, Target::placement) Target(std::forward<Args>(args)...);
+#endif
     }
 
     template<class Target, class... Args>
         requires(!has_placement<Target>)
-    Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
+    [[nodiscard]] Target* allocate_ptr(std::pmr::memory_resource* resource, Args&&... args) {
         assert(resource);
         auto* buffer = resource->allocate(sizeof(Target), alignof(Target));
-        auto* target_ptr = new (buffer) Target(std::forward<Args>(args)...);
-        return target_ptr;
+#ifdef __cpp_exceptions
+        try {
+            return new (buffer) Target(std::forward<Args>(args)...);
+        } catch (...) {
+            resource->deallocate(buffer, sizeof(Target), alignof(Target));
+            throw;
+        }
+#else
+        return new (buffer) Target(std::forward<Args>(args)...);
+#endif
     }
 
     template<class Target>

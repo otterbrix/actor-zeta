@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <type_traits>
 
 namespace actor_zeta {
 
@@ -35,6 +36,11 @@ namespace actor_zeta {
                 return result;
             }
         };
+
+        static_assert(std::is_trivially_copyable_v<resume_info>,
+                      "resume_info must be trivially copyable");
+        static_assert(std::is_standard_layout_v<resume_info>,
+                      "resume_info must be standard-layout");
 
     } // namespace scheduler
 } // namespace actor_zeta

@@ -61,4 +61,8 @@ namespace actor_zeta { namespace scheduler {
         }
     };
 
+    static_assert(std::is_trivially_copyable_v<job_ptr>, "job_ptr must be trivially copyable");
+    static_assert(std::is_standard_layout_v<job_ptr>, "job_ptr must be standard-layout");
+    static_assert(sizeof(job_ptr) == 2 * sizeof(void*), "job_ptr must stay two pointers wide");
+
 }} // namespace actor_zeta::scheduler

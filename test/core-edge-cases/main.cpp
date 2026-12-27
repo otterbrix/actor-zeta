@@ -2,11 +2,13 @@
 #include <catch2/catch.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory_resource>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 
 #include <actor-zeta.hpp>
 #include <actor-zeta/detail/queue/linked_list.hpp>
@@ -112,6 +114,28 @@ namespace {
     };
 #endif
 
+    struct profiling_policy : scheduler::work_sharing {
+        struct coordinator_data : scheduler::work_sharing::coordinator_data {
+            using scheduler::work_sharing::coordinator_data::coordinator_data;
+            std::atomic<int> before_dq{0};
+            std::atomic<int> after_dq{0};
+            std::atomic<int> after_res_with_info{0};
+            std::atomic<int> idle_calls{0};
+        };
+        struct worker_data {
+            template<class S> explicit worker_data(S*) {}
+        };
+        template<class W> void before_dequeue(W* w) { w->parent()->data().before_dq.fetch_add(1, std::memory_order_relaxed); }
+        template<class W> void after_dequeue(W* w, scheduler::job_ptr) { w->parent()->data().after_dq.fetch_add(1, std::memory_order_relaxed); }
+        template<class W> void after_resume(W* w, scheduler::job_ptr, scheduler::resume_info) {
+            w->parent()->data().after_res_with_info.fetch_add(1, std::memory_order_relaxed);
+        }
+        template<class W> void resume_job_idle(W* w, scheduler::job_ptr j) {
+            w->parent()->data().idle_calls.fetch_add(1, std::memory_order_relaxed);
+            scheduler::work_sharing::resume_job_idle(w, j);
+        }
+    };
+
 } // namespace
 
 TEST_CASE("rtt handles C-string literal decay without aborting") {
@@ -153,7 +177,40 @@ TEST_CASE("message(resource) initializes command_ to zero") {
     auto* res = std::pmr::get_default_resource();
     mailbox::message msg(res);
     REQUIRE(msg.command() == 0);
-    REQUIRE(!static_cast<bool>(msg));
+    static_assert(sizeof(mailbox::message) <= 80);
+}
+
+TEST_CASE("make_message fuses BlockHdr + message + rtt into one allocation (2 total)") {
+    struct counting_resource final : std::pmr::memory_resource {
+        std::size_t allocs = 0;
+        std::size_t deallocs = 0;
+        std::size_t alloc_bytes = 0;
+        std::size_t dealloc_bytes = 0;
+
+        void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+            ++allocs;
+            alloc_bytes += bytes;
+            return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        }
+        void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+            ++deallocs;
+            dealloc_bytes += bytes;
+            std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+        }
+        bool do_is_equal(const std::pmr::memory_resource& o) const noexcept override { return this == &o; }
+    } res;
+
+    {
+        auto [msg, fut] = detail::make_message<int>(&res, mailbox::make_message_id(1), over_aligned_payload{11, 22}, int{7});
+        REQUIRE(res.allocs == 2); // 1 shared_state + 1 fused BlockHdr+message+rtt
+        auto& p = msg->body().get<over_aligned_payload>(0);
+        REQUIRE((reinterpret_cast<std::uintptr_t>(&p) % alignof(over_aligned_payload)) == 0);
+        REQUIRE(p.a == 11);
+        REQUIRE(p.b == 22);
+        REQUIRE(msg->body().get<int>(1) == 7);
+    }
+    REQUIRE(res.allocs == res.deallocs);
+    REQUIRE(res.alloc_bytes == res.dealloc_bytes);
 }
 
 TEST_CASE("unique_future<std::error_code> returns error_code as value") {
@@ -220,4 +277,239 @@ TEST_CASE("address_t swap is noexcept and move assignment swaps") {
     b = std::move(a);
     REQUIRE(static_cast<bool>(b));
     REQUIRE(!static_cast<bool>(a));
+}
+
+#ifdef __cpp_exceptions
+namespace {
+    struct failing_nth_resource final : std::pmr::memory_resource {
+        std::size_t fail_on = 0;
+        std::size_t alloc_count = 0;
+        std::size_t alloc_bytes = 0;
+        std::size_t dealloc_bytes = 0;
+
+        explicit failing_nth_resource(std::size_t n) : fail_on(n) {}
+
+        void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+            if (++alloc_count == fail_on) {
+                throw std::bad_alloc{};
+            }
+            alloc_bytes += bytes;
+            return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        }
+
+        void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+            dealloc_bytes += bytes;
+            std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+        }
+
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+            return this == &other;
+        }
+    };
+
+    struct throwing_obj {
+        throwing_obj() { throw std::runtime_error("ctor boom"); }
+    };
+
+    class throwing_actor final : public basic_actor<throwing_actor> {
+    public:
+        explicit throwing_actor(std::pmr::memory_resource* res)
+            : basic_actor<throwing_actor>(res) {
+            throw std::runtime_error("actor ctor boom");
+        }
+        unique_future<void> noop() { co_return; }
+        using dispatch_traits = actor_zeta::dispatch_traits<&throwing_actor::noop>;
+        behavior_t behavior(mailbox::message*) { co_return; }
+    };
+} // namespace
+
+TEST_CASE("scheduler_t::start rolls back cleanly when allocation throws") {
+    // Fail on the 2nd allocation (after workers_ array allocation, inside allocate_ptr loop).
+    failing_nth_resource res(2);
+    {
+        scheduler::sharing_scheduler sched(&res, 4, 10);
+        REQUIRE_THROWS_AS(sched.start(), std::bad_alloc);
+        sched.stop(); // must be safe after failed start
+    }
+    REQUIRE(res.alloc_bytes == res.dealloc_bytes);
+}
+
+TEST_CASE("pmr::allocate_ptr and spawn release buffer when constructor throws") {
+    tracking_resource res;
+    REQUIRE_THROWS_AS(pmr::allocate_ptr<throwing_obj>(&res), std::runtime_error);
+    REQUIRE(res.alloc_bytes.load() == res.dealloc_bytes.load());
+
+    REQUIRE_THROWS_AS(spawn<throwing_actor>(&res), std::runtime_error);
+    REQUIRE(res.alloc_bytes.load() == res.dealloc_bytes.load());
+}
+#endif
+
+TEST_CASE("work_sharing hands off waiting timer when sleeper wakes for external job") {
+    auto* res = std::pmr::get_default_resource();
+    scheduler::sharing_scheduler sched(res, 2, 10);
+    sched.start();
+
+    struct waiting_job {
+        std::atomic<int> polls{0};
+        std::atomic<bool> release{false};
+        std::atomic<bool> done{false};
+
+        scheduler::resume_info resume(size_t) {
+            polls.fetch_add(1, std::memory_order_release);
+            if (release.load(std::memory_order_acquire)) {
+                done.store(true, std::memory_order_release);
+                return {scheduler::resume_result::awaiting, 1};
+            }
+            return {scheduler::resume_result::resume, 0};
+        }
+    } waiter;
+
+    struct blocking_job {
+        waiting_job* target;
+        std::atomic<bool> ok{false};
+        std::atomic<bool> finished{false};
+
+        scheduler::resume_info resume(size_t) {
+            const int before = target->polls.load(std::memory_order_acquire);
+            target->release.store(true, std::memory_order_release);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (target->done.load(std::memory_order_acquire) &&
+                    target->polls.load(std::memory_order_acquire) > before) {
+                    ok.store(true, std::memory_order_release);
+                    break;
+                }
+                std::this_thread::yield();
+            }
+            finished.store(true, std::memory_order_release);
+            return {scheduler::resume_result::awaiting, 1};
+        }
+    } blocker{&waiter};
+
+    sched.enqueue(&waiter);
+    while (waiter.polls.load(std::memory_order_acquire) == 0) {
+        std::this_thread::yield();
+    }
+    // Give W1 time to enter wait_until and W2 time to park in cv.wait.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    sched.enqueue(&blocker);
+    while (!blocker.finished.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    sched.stop();
+    REQUIRE(blocker.ok.load(std::memory_order_acquire));
+}
+
+TEST_CASE("work_sharing wakes sibling worker when promotion leaves multiple jobs") {
+    auto* res = std::pmr::get_default_resource();
+    scheduler::sharing_scheduler sched(res, 2, 10);
+    sched.start();
+
+    struct pair_state {
+        std::atomic<bool> go{false};
+        std::atomic<bool> a_entered{false};
+        std::atomic<bool> b_entered{false};
+        std::atomic<bool> both_concurrent{false};
+    } st;
+
+    struct pair_job {
+        pair_state* s;
+        bool is_a;
+
+        scheduler::resume_info resume(size_t) {
+            if (!s->go.load(std::memory_order_acquire)) {
+                return {scheduler::resume_result::resume, 0};
+            }
+            if (is_a) {
+                s->a_entered.store(true, std::memory_order_release);
+            } else {
+                s->b_entered.store(true, std::memory_order_release);
+            }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (s->a_entered.load(std::memory_order_acquire) &&
+                    s->b_entered.load(std::memory_order_acquire)) {
+                    s->both_concurrent.store(true, std::memory_order_release);
+                    break;
+                }
+                std::this_thread::yield();
+            }
+            return {scheduler::resume_result::awaiting, 1};
+        }
+    } job_a{&st, true}, job_b{&st, false};
+
+    sched.enqueue(&job_a);
+    sched.enqueue(&job_b);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    st.go.store(true, std::memory_order_release);
+
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (std::chrono::steady_clock::now() < end &&
+           !st.both_concurrent.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    sched.stop();
+    REQUIRE(st.both_concurrent.load(std::memory_order_acquire));
+}
+
+TEST_CASE("rtt allocator-extended move allows moved-from source") {
+    auto* res = std::pmr::get_default_resource();
+    detail::rtt src(res, int{42});
+    detail::rtt moved_to(std::move(src));
+    detail::rtt from_empty(std::allocator_arg, res, std::move(src));
+    REQUIRE(from_empty.empty());
+    REQUIRE(moved_to.get<int>(0) == 42);
+}
+
+TEST_CASE("cooperative cancellation token via state_flags::cancel_requested") {
+    auto* res = std::pmr::get_default_resource();
+    static_assert(sizeof(detail::shared_state<void>) ==
+#if defined(__cpp_exceptions) && !defined(NDEBUG)
+                  56
+#elif defined(__cpp_exceptions) || !defined(NDEBUG)
+                  48
+#else
+                  40
+#endif
+    );
+
+    unique_future<int> empty;
+    empty.request_cancel(); // safe no-op on empty future
+
+    promise<int> p(res);
+    auto f = p.get_future();
+    REQUIRE(!p.is_cancelled());
+    f.request_cancel();
+    REQUIRE(p.is_cancelled());
+    p.error(std::make_error_code(std::errc::operation_canceled));
+    REQUIRE(f.is_ready());
+    REQUIRE(f.failed());
+    REQUIRE(f.error() == std::make_error_code(std::errc::operation_canceled));
+}
+
+TEST_CASE("custom profiling policy hooks receive resume_info and dequeue events") {
+    auto* res = std::pmr::get_default_resource();
+    scheduler::scheduler_t<profiling_policy> sched(res, 1, 10);
+    sched.start();
+
+    struct one_shot {
+        std::atomic<int> count{0};
+        scheduler::resume_info resume(size_t) {
+            if (count.fetch_add(1, std::memory_order_acq_rel) == 0) {
+                return {scheduler::resume_result::resume, 0};
+            }
+            return {scheduler::resume_result::awaiting, 1};
+        }
+    } job;
+    sched.enqueue(&job);
+    while (job.count.load(std::memory_order_acquire) < 2) {
+        std::this_thread::yield();
+    }
+    sched.stop();
+
+    REQUIRE(sched.data().before_dq.load() >= 2);
+    REQUIRE(sched.data().after_dq.load() >= 2);
+    REQUIRE(sched.data().after_res_with_info.load() >= 2);
+    REQUIRE(sched.data().idle_calls.load() >= 1);
 }

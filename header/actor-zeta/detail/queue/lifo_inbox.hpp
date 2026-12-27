@@ -17,6 +17,14 @@ namespace actor_zeta { namespace detail {
                           std::is_same_v<Deleter, typename declared_deleter<T>::type>,
                       "T declares its own deleter_type -- instantiate this queue with it, "
                       "or leftover elements are freed with the wrong allocator");
+        static_assert(alignof(T) >= 2,
+                      "lifo_inbox<T>: T must have alignment >= 2 for closed-tag bit stealing");
+        static_assert(std::is_base_of_v<typename T::node_type, T>,
+                      "lifo_inbox<T>: T must inherit from T::node_type");
+        static_assert(std::is_default_constructible_v<Deleter>,
+                      "lifo_inbox<T, Deleter>: Deleter must be default-constructible");
+        static_assert(std::is_nothrow_invocable_v<Deleter&, T*>,
+                      "lifo_inbox<T, Deleter>: Deleter(T*) must be noexcept");
 
     public:
         using value_type = T;
@@ -70,12 +78,12 @@ namespace actor_zeta { namespace detail {
             return stack_.load() == reader_blocked_tag();
         }
 
-        bool try_block() noexcept {
+        [[nodiscard]] bool try_block() noexcept {
             auto empty_tag = stack_empty_tag();
             return stack_.compare_exchange_strong(empty_tag, reader_blocked_tag());
         }
 
-        pointer take_head(pointer new_head) noexcept {
+        [[nodiscard]] pointer take_head(pointer new_head) noexcept {
             assert(new_head == stack_closed_tag() || new_head == stack_empty_tag());
             pointer last_element = stack_.load();
             assert(last_element != stack_closed_tag());
@@ -94,7 +102,7 @@ namespace actor_zeta { namespace detail {
             return nullptr;
         }
 
-        pointer take_head() noexcept {
+        [[nodiscard]] pointer take_head() noexcept {
             return take_head(stack_empty_tag());
         }
 
@@ -139,6 +147,8 @@ namespace actor_zeta { namespace detail {
             return x == stack_empty_tag() || x == reader_blocked_tag();
         }
 
+        static_assert(std::atomic<pointer>::is_always_lock_free,
+                      "lifo_inbox<T>: atomic pointer must be lock-free");
         std::atomic<pointer> stack_;
     };
 

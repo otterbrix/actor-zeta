@@ -120,7 +120,7 @@ public:
 
     [[nodiscard]] std::pair<bool, actor_zeta::detail::enqueue_result>
     enqueue_impl(actor_zeta::mailbox::message_ptr msg) {
-        behavior(msg.get());
+        (void)behavior(msg.get());
         return {false, actor_zeta::detail::enqueue_result::success};
     }
 
@@ -399,7 +399,7 @@ public:
 
     [[nodiscard]] std::pair<bool, actor_zeta::detail::enqueue_result>
     enqueue_impl(actor_zeta::mailbox::message_ptr msg) {
-        behavior(msg.get());
+        (void)behavior(msg.get());
         return {false, actor_zeta::detail::enqueue_result::success};
     }
 

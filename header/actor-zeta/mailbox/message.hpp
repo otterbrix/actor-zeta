@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <memory_resource>
 #include <type_traits>
 
@@ -47,7 +48,7 @@ namespace actor_zeta { namespace mailbox {
         void set_command(message_id id) noexcept { command_ = id; }
 
         auto body() -> actor_zeta::detail::rtt&;
-        operator bool();
+        auto body_uninitialized() noexcept -> actor_zeta::detail::rtt& { return body_; }
         void swap(message& other) noexcept;
         bool is_high_priority() const;
 
@@ -85,7 +86,7 @@ namespace actor_zeta { namespace mailbox {
 
         // After this call ~message() will NOT run cleanup_fn_ (the dispatch coroutine owns it).
         void transfer_ownership() noexcept {
-            ownership_transferred_ = true;
+            cleanup_fn_ = nullptr;
         }
 
         [[nodiscard]] bool has_result_slot() const noexcept {
@@ -98,10 +99,11 @@ namespace actor_zeta { namespace mailbox {
 
         void* result_slot_ = nullptr;
         void (*cleanup_fn_)(void*) = nullptr;
-        bool ownership_transferred_ = false;
     };
 
     static_assert(std::is_move_constructible_v<message>);
+    static_assert(std::is_nothrow_move_constructible_v<message>);
+    static_assert(std::is_nothrow_move_assignable_v<message>);
     static_assert(!std::is_copy_constructible_v<message>);
 
     namespace detail {
@@ -118,9 +120,16 @@ namespace actor_zeta { namespace mailbox {
         struct BlockHdr {
             std::pmr::memory_resource* r;
             std::size_t total;
+            std::size_t align;
         };
 
         constexpr std::size_t kFront = align_up(sizeof(BlockHdr), alignof(message));
+
+        static_assert(std::is_standard_layout_v<BlockHdr>, "BlockHdr must be standard-layout");
+        static_assert(std::is_trivially_copyable_v<BlockHdr>, "BlockHdr must be trivially copyable");
+        static_assert(std::has_single_bit(kAllocAlign), "kAllocAlign must be a power of two");
+        static_assert(kFront >= sizeof(BlockHdr), "kFront must cover BlockHdr");
+        static_assert(kFront % alignof(message) == 0, "kFront must align message");
 
         inline BlockHdr* hdr_from_message(void* pmsg) {
             unsigned char* base = static_cast<unsigned char*>(pmsg) - kFront;
@@ -139,7 +148,7 @@ namespace actor_zeta { namespace mailbox {
             return;
         detail::BlockHdr* hdr = detail::hdr_from_message(p);
         p->~message();
-        hdr->r->deallocate(detail::base_from_message(p), hdr->total, detail::kAllocAlign);
+        hdr->r->deallocate(detail::base_from_message(p), hdr->total, hdr->align);
     }
 
     static_assert(std::is_empty_v<message_deleter>, "EBO expected");
@@ -156,6 +165,7 @@ namespace actor_zeta { namespace mailbox {
         detail::BlockHdr* hdr = reinterpret_cast<detail::BlockHdr*>(base);
         hdr->r = resource;
         hdr->total = total;
+        hdr->align = detail::kAllocAlign;
 
         void* msg_place = base + front;
         message* msg = nullptr;
@@ -168,6 +178,44 @@ namespace actor_zeta { namespace mailbox {
         }
 #else
         msg = new (msg_place) message(std::forward<Args>(args)...);
+#endif
+
+        return message_ptr(msg, message_deleter{});
+    }
+
+    // Allocates BlockHdr + message + rtt payload in one single PMR block (no separate rtt alloc).
+    template<class... Args>
+    message_ptr pmr_make_message_with_body(std::pmr::memory_resource* resource, message_id cmd, Args&&... args) {
+        constexpr std::size_t body_al = actor_zeta::detail::rtt::body_align<Args...>();
+        constexpr std::size_t block_align = detail::kAllocAlign < body_al ? body_al : detail::kAllocAlign;
+        constexpr std::size_t front = detail::kFront;
+        constexpr std::size_t body_off = detail::align_up(front + sizeof(message), body_al);
+        constexpr std::size_t total = body_off + actor_zeta::detail::rtt::body_size<Args...>();
+
+        static_assert(std::has_single_bit(block_align), "block_align must be a power of two");
+        static_assert(body_off >= front + sizeof(message), "body_off must not overlap message");
+        static_assert(body_off % body_al == 0, "body_off must preserve body alignment");
+
+        void* raw = resource->allocate(total, block_align);
+        unsigned char* base = static_cast<unsigned char*>(raw);
+
+        detail::BlockHdr* hdr = reinterpret_cast<detail::BlockHdr*>(base);
+        hdr->r = resource;
+        hdr->total = total;
+        hdr->align = block_align;
+
+        void* msg_place = base + front;
+        message* msg = new (msg_place) message(resource, cmd);
+#ifdef __cpp_exceptions
+        try {
+            msg->body_uninitialized().construct_in_place(base + body_off, std::forward<Args>(args)...);
+        } catch (...) {
+            msg->~message();
+            resource->deallocate(raw, total, block_align);
+            throw;
+        }
+#else
+        msg->body_uninitialized().construct_in_place(base + body_off, std::forward<Args>(args)...);
 #endif
 
         return message_ptr(msg, message_deleter{});

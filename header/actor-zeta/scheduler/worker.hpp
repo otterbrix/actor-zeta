@@ -64,11 +64,21 @@ namespace actor_zeta { namespace scheduler {
     private:
         void run() {
             for (;;) {
+                if constexpr (requires { policy_.before_dequeue(this); }) {
+                    policy_.before_dequeue(this);
+                }
                 job_ptr job = policy_.dequeue(this);
+                if constexpr (requires { policy_.after_dequeue(this, job); }) {
+                    policy_.after_dequeue(this, job);
+                }
                 assert(job && "Dequeued null job");
                 policy_.before_resume(this, job);
                 auto res = job.resume(max_throughput_);
-                policy_.after_resume(this, job);
+                if constexpr (requires { policy_.after_resume(this, job, res); }) {
+                    policy_.after_resume(this, job, res);
+                } else {
+                    policy_.after_resume(this, job);
+                }
                 switch (res) {
                     case resume_result::resume: {
                         // A `resume` that handled nothing -- no message taken, no chain

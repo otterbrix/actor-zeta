@@ -34,12 +34,6 @@ namespace actor_zeta::detail {
         return mailbox::make_message_id(static_cast<uint64_t>(name));
     }
 
-    template<typename Name>
-    struct is_valid_name_type {
-        typedef typename std::decay<Name>::type decayed_type;
-        static const bool value = valid_message_name<Name>;
-    };
-
     template<typename Expected, typename Provided>
     concept convertible_arg =
         std::is_same_v<std::decay_t<Expected>, std::decay_t<Provided>> ||
@@ -87,40 +81,9 @@ namespace actor_zeta::detail {
     template<typename... Args>
     inline constexpr bool all_args_storable_v = all_args_storable<Args...>;
 
-    template<typename R = void, typename Name>
-        requires valid_message_name<Name>
-    std::pair<mailbox::message_ptr, actor_zeta::unique_future<R>>
-    make_message(
-        std::pmr::memory_resource* resource,
-        Name&& name) {
-        static_assert(!std::is_reference_v<R>, "Result type R must not be a reference");
-        assert(resource);
-
-        auto* state = allocate_shared_state<R>(resource);
-        mailbox::message_ptr msg;
-#ifdef __cpp_exceptions
-        try {
-            msg = mailbox::pmr_make_message(resource, resource,
-                                            to_message_id(std::forward<Name>(name)));
-        } catch (...) {
-            using state_t = shared_state<R>;
-            state->~state_t();
-            resource->deallocate(state, sizeof(state_t), alignof(state_t));
-            throw;
-        }
-#else
-        msg = mailbox::pmr_make_message(resource, resource,
-                                        to_message_id(std::forward<Name>(name)));
-#endif
-        msg->template init_future_slot<R>(state);
-        auto future = unique_future<R>(state);
-
-        return {std::move(msg), std::move(future)};
-    }
-
     template<typename R = void, typename Name, typename... Args>
-        requires(valid_message_name<Name> && all_valid_rtt_types_v<std::decay_t<Args>...>)
-    std::pair<mailbox::message_ptr, actor_zeta::unique_future<R>>
+        requires(valid_message_name<Name> && (sizeof...(Args) == 0 || all_valid_rtt_types_v<std::decay_t<Args>...>))
+    [[nodiscard]] std::pair<mailbox::message_ptr, actor_zeta::unique_future<R>>
     make_message(
         std::pmr::memory_resource* resource,
         Name&& name,
@@ -132,9 +95,14 @@ namespace actor_zeta::detail {
         mailbox::message_ptr msg;
 #ifdef __cpp_exceptions
         try {
-            msg = mailbox::pmr_make_message(resource, resource,
-                                            to_message_id(std::forward<Name>(name)),
-                                            rtt(resource, std::forward<Args>(args)...));
+            if constexpr (sizeof...(Args) == 0) {
+                msg = mailbox::pmr_make_message(resource, resource,
+                                                to_message_id(std::forward<Name>(name)));
+            } else {
+                msg = mailbox::pmr_make_message_with_body(resource,
+                                                          to_message_id(std::forward<Name>(name)),
+                                                          std::forward<Args>(args)...);
+            }
         } catch (...) {
             using state_t = shared_state<R>;
             state->~state_t();
@@ -142,9 +110,14 @@ namespace actor_zeta::detail {
             throw;
         }
 #else
-        msg = mailbox::pmr_make_message(resource, resource,
-                                        to_message_id(std::forward<Name>(name)),
-                                        rtt(resource, std::forward<Args>(args)...));
+        if constexpr (sizeof...(Args) == 0) {
+            msg = mailbox::pmr_make_message(resource, resource,
+                                            to_message_id(std::forward<Name>(name)));
+        } else {
+            msg = mailbox::pmr_make_message_with_body(resource,
+                                                      to_message_id(std::forward<Name>(name)),
+                                                      std::forward<Args>(args)...);
+        }
 #endif
         msg->template init_future_slot<R>(state);
         auto future = unique_future<R>(state);

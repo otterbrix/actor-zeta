@@ -58,14 +58,27 @@ touch the frame after the park.
 
 A behavior suspended on a `co_await` keeps its turn (verdict `resume`): the step polls one flag.
 A step reports `resume_info::handled`: the messages it took plus the chains it continued after a
-settled `co_await`. In `work_sharing`, an idle poll (`handled == 0`) moves the job to a cold
-`waiting` ring promoted back into the hot `jobs` FIFO at most once per millisecond (including
-under sustained load, so waiters never starve). Active jobs never wait behind idle polls, and
-idle waiters sleep on the condition variable between polls without waking other workers.
+settled `co_await` (`max_throughput` bounds `handled + moved` in the loop). In `work_sharing`, an
+idle poll (`handled == 0`) moves the job to a cold `waiting` ring promoted back into the hot
+`jobs` FIFO at most once per millisecond (including under sustained load, so waiters never starve).
+Active jobs never wait behind idle polls, and idle waiters sleep on the condition variable between
+polls without waking other workers.
 
 The price of polling is latency, not a lost result: a waiter whose `co_await` settles while it
 sits in `waiting` is picked up on the next promotion pass (up to ~1 ms when the scheduler is
 otherwise idle, or immediately after the current interval under load).
+
+### Result Channel (SPSC One-Way & Cooperative Cancellation)
+
+`shared_state<T>` is a strictly one-way single-producer, single-consumer outcome channel:
+- The producer is the sole writer of `value_`, `error_`, `exception_`, `value_set`, `error_set`,
+  and `promise_released` (single-shot; never written after `result_set` or `promise_released`).
+- The consumer is the sole reader/taker (`consumed`) and may request cooperative cancellation by
+  calling `unique_future<T>::request_cancel()` (sets `state_flags::cancel_requested`, 0 extra bytes,
+  no callbacks or refcounting). The producer polls `promise<T>::is_cancelled()` and exits with
+  `std::errc::operation_canceled`.
+- Cross-actor `promise<T>` never reads or resumes `continuation_` (flag-only); only same-actor
+  coroutine `final_awaiter` uses `continuation_` for symmetric transfer.
 
 ## From Spawn to Delete
 
