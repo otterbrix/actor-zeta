@@ -65,9 +65,11 @@ namespace {
     struct base_actor_iface {
         template<typename T>
         using unique_future = actor_zeta::unique_future<T>;
-        virtual ~base_actor_iface() = default;
-        virtual unique_future<int> ping(int x) = 0;
+        int base_padding = 0; // keep non-zero offset under multiple inheritance
+        unique_future<int> ping(int) { return {}; }
         using dispatch_traits = actor_zeta::dispatch_traits<&base_actor_iface::ping>;
+    protected:
+        ~base_actor_iface() = default;
     };
 
     class derived_actor_impl final : public basic_actor<derived_actor_impl>, public base_actor_iface {
@@ -77,7 +79,7 @@ namespace {
         explicit derived_actor_impl(std::pmr::memory_resource* res)
             : basic_actor<derived_actor_impl>(res) {}
 
-        unique_future<int> ping(int x) override { co_return x + 1; }
+        unique_future<int> ping(int x) { co_return x + 1; }
 
         using dispatch_traits = actor_zeta::dispatch_traits<&base_actor_iface::ping>;
 
