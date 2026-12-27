@@ -244,8 +244,9 @@ namespace actor_zeta { namespace actor {
             try {
                 marker = mailbox::pmr_make_message(resource(), resource(), close_command);
             } catch (...) {
-                state->~shared_state<void>();
-                resource()->deallocate(state, sizeof(detail::shared_state<void>), alignof(detail::shared_state<void>));
+                using state_t = detail::shared_state<void>;
+                state->~state_t();
+                resource()->deallocate(state, sizeof(state_t), alignof(state_t));
                 throw;
             }
 #else

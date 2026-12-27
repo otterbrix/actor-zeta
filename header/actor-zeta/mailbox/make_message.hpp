@@ -103,8 +103,9 @@ namespace actor_zeta::detail {
             msg = mailbox::pmr_make_message(resource, resource,
                                             to_message_id(std::forward<Name>(name)));
         } catch (...) {
-            state->~shared_state<R>();
-            resource->deallocate(state, sizeof(shared_state<R>), alignof(shared_state<R>));
+            using state_t = shared_state<R>;
+            state->~state_t();
+            resource->deallocate(state, sizeof(state_t), alignof(state_t));
             throw;
         }
 #else
@@ -135,8 +136,9 @@ namespace actor_zeta::detail {
                                             to_message_id(std::forward<Name>(name)),
                                             rtt(resource, std::forward<Args>(args)...));
         } catch (...) {
-            state->~shared_state<R>();
-            resource->deallocate(state, sizeof(shared_state<R>), alignof(shared_state<R>));
+            using state_t = shared_state<R>;
+            state->~state_t();
+            resource->deallocate(state, sizeof(state_t), alignof(state_t));
             throw;
         }
 #else
