@@ -4,8 +4,10 @@
 /// worker that requeues goes straight back to dequeue(). The claim to check: no state with a job
 /// in the queue and every worker asleep. Relacy reports such a state as a deadlock (the outside
 /// thread is gone, so nobody is left to wake the workers). Also checked: every job finishes.
-/// The pool below is a copy of work_sharing's enqueue / resume_job_later / dequeue and of the
-/// worker's loop -- keep them in step. Linux only, see CMakeLists.txt.
+/// The pool below is a copy of work_sharing's hot enqueue / resume_job_later / dequeue path and
+/// of the worker's loop -- keep them in step. work_sharing also keeps a separate cold `waiting`
+/// ring for handled == 0 idle polls, promoted back into the hot queue on a bounded 1 ms deadline
+/// (including while the hot queue stays busy). Linux only, see CMakeLists.txt.
 ///
 ///   queue_model            every scenario passes
 ///   queue_model <mutant>   the scenario the mutant targets fails, with the expected result
