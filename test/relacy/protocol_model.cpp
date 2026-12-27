@@ -610,8 +610,8 @@ namespace {
                 owner_close(w, a, &marker[index]);
                 return;
             }
-            // the owner: delete is safe once the first close() future is ready
-            while (w.close_ready.load(rl::memory_order_acquire) < 1) {
+            // the owner: wait until both concurrent closers have settled so neither touches a freed actor
+            while (w.close_ready.load(rl::memory_order_acquire) != 2) {
                 spin();
             }
             destroy(w, a);
